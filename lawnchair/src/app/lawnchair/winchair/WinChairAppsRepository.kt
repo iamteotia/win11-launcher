@@ -1,0 +1,297 @@
+package app.lawnchair.winchair
+
+import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Process
+import android.provider.Settings
+import android.service.notification.StatusBarNotification
+import android.util.LruCache
+import androidx.core.net.toUri
+import app.lawnchair.NotificationManager
+import app.lawnchair.preferences2.PreferenceManager2
+import com.android.launcher3.Launcher
+import com.android.launcher3.allapps.AllAppsStore
+import com.android.launcher3.model.data.AppInfo
+import com.patrykmichalik.opto.core.firstBlocking
+import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+/**
+ * Bridges Lawnchair's AllAppsStore (icon packs, themed icons, labels, work profile),
+ * NotificationManager (NotificationListenerService), and hidden apps preferences into WinChair.
+ */
+class WinChairAppsRepository(
+    private val launcher: Launcher,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val prefs2 = PreferenceManager2.getInstance(launcher)
+    private val notificationManager = NotificationManager.INSTANCE.get(launcher)
+    private val iconCache = LruCache<String, Bitmap>(220)
+    private val installTimeCache = mutableMapOf<String, Long>()
+
+    private val _apps = MutableStateFlow<List<WinChairAppEntry>>(emptyList())
+    val apps: StateFlow<List<WinChairAppEntry>> = _apps.asStateFlow()
+
+    private val _hiddenKeys = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenKeys: StateFlow<Set<String>> = _hiddenKeys.asStateFlow()
+
+    private val _notifications = MutableStateFlow<Map<String, PackageNotificationSummary>>(emptyMap())
+    val notifications: StateFlow<Map<String, PackageNotificationSummary>> = _notifications.asStateFlow()
+
+    private val appsStoreListener = AllAppsStore.OnUpdateListener {
+        refreshApps()
+    }
+
+    fun start() {
+        launcher.appsView?.appsStore?.addUpdateListener(appsStoreListener)
+
+        scope.launch {
+            prefs2.hiddenApps.get().collectLatest { hidden ->
+                _hiddenKeys.value = hidden
+                refreshApps()
+            }
+        }
+
+        scope.launch {
+            notificationManager.notifications.collectLatest { sbns ->
+                _notifications.value = summarizeNotifications(sbns)
+            }
+        }
+
+        refreshApps()
+    }
+
+    fun stop() {
+        launcher.appsView?.appsStore?.removeUpdateListener(appsStoreListener)
+        scope.cancel()
+    }
+
+    fun refreshApps() {
+        val rawApps = launcher.appsView?.appsStore?.apps ?: return
+        val hidden = _hiddenKeys.value
+        val myUser = Process.myUserHandle()
+
+        val entries = rawApps.mapNotNull { info ->
+            val component = info.componentName ?: return@mapNotNull null
+            val key = info.toComponentKey().toString()
+            val label = (info.title?.toString()?.trim()).takeUnless { it.isNullOrEmpty() }
+                ?: component.packageName
+            val section = computeSectionKey(label)
+            val bitmap = resolveIconBitmap(info, key)
+            val installTime = installTimeCache[component.packageName] ?: 0L
+
+            WinChairAppEntry(
+                componentKey = key,
+                packageName = component.packageName,
+                className = component.className,
+                label = label,
+                sectionKey = section,
+                iconBitmap = bitmap,
+                firstInstallTime = installTime,
+                isHidden = key in hidden,
+                isWorkProfile = info.user != null && info.user != myUser,
+                itemInfoRef = info,
+            )
+        }.sortedWith(
+            compareBy<WinChairAppEntry>(
+                { if (it.sectionKey == "#") 0 else 1 },
+                { it.sectionKey },
+                { it.label.lowercase(Locale.getDefault()) },
+            ),
+        )
+
+        _apps.value = entries
+
+        // Seed Start layout once Lawnchair's AllAppsStore emits real apps.
+        WinChairStore.getInstance(launcher).seedDefaultTilesIfNeeded(entries)
+
+        // Load install times asynchronously so Recently Installed stays accurate without jank.
+        val missingPackages = entries.map { it.packageName }.distinct().filter { it !in installTimeCache }
+        if (missingPackages.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                val pm = launcher.packageManager
+                val loaded = mutableMapOf<String, Long>()
+                for (pkg in missingPackages) {
+                    loaded[pkg] = runCatching {
+                        pm.getPackageInfo(pkg, 0).firstInstallTime
+                    }.getOrDefault(0L)
+                }
+                scope.launch(Dispatchers.Main.immediate) {
+                    installTimeCache.putAll(loaded)
+                    _apps.value = _apps.value.map { entry ->
+                        val t = installTimeCache[entry.packageName] ?: entry.firstInstallTime
+                        if (t != entry.firstInstallTime) entry.copy(firstInstallTime = t) else entry
+                    }
+                }
+            }
+        }
+    }
+
+    fun launchApp(entry: WinChairAppEntry) {
+        val intent = entry.itemInfoRef?.intent ?: Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            component = ComponentName(entry.packageName, entry.className)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+        }
+        runCatching {
+            launcher.startActivitySafely(null, intent, entry.itemInfoRef)
+            WinChairStore.getInstance(launcher).recordLaunch(entry.componentKey)
+        }.onFailure {
+            runCatching {
+                launcher.packageManager.getLaunchIntentForPackage(entry.packageName)?.let { fallback ->
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    launcher.startActivity(fallback)
+                    WinChairStore.getInstance(launcher).recordLaunch(entry.componentKey)
+                }
+            }
+        }
+    }
+
+    fun launchPackage(packageName: String) {
+        val match = _apps.value.firstOrNull { it.packageName == packageName && !it.isWorkProfile }
+            ?: _apps.value.firstOrNull { it.packageName == packageName }
+        if (match != null) {
+            launchApp(match)
+            return
+        }
+        runCatching {
+            launcher.packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                launcher.startActivity(intent)
+            }
+        }
+    }
+
+    fun openAppInfo(entry: WinChairAppEntry) {
+        runCatching {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = "package:${entry.packageName}".toUri()
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            launcher.startActivity(intent)
+        }
+    }
+
+    fun uninstallApp(entry: WinChairAppEntry) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_DELETE).apply {
+                data = "package:${entry.packageName}".toUri()
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            launcher.startActivity(intent)
+        }
+    }
+
+    fun toggleHidden(entry: WinChairAppEntry) {
+        scope.launch {
+            val current = runCatching { prefs2.hiddenApps.firstBlocking() }.getOrDefault(emptySet()).toMutableSet()
+            if (entry.componentKey in current) {
+                current.remove(entry.componentKey)
+            } else {
+                current.add(entry.componentKey)
+            }
+            prefs2.hiddenApps.set(current)
+        }
+    }
+
+    private fun resolveIconBitmap(info: AppInfo, key: String): Bitmap? {
+        iconCache.get(key)?.let { return it }
+        val bmp = runCatching {
+            val drawable = info.newIcon(launcher)
+            val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: 144
+            val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: 144
+            val targetW = width.coerceIn(64, 192)
+            val targetH = height.coerceIn(64, 192)
+            val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            drawable.setBounds(0, 0, targetW, targetH)
+            drawable.draw(canvas)
+            out
+        }.getOrElse {
+            runCatching {
+                val pkgName = info.componentName?.packageName ?: return@runCatching null
+                val fallbackDrawable = launcher.packageManager.getApplicationIcon(pkgName)
+                val out = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                fallbackDrawable.setBounds(0, 0, 128, 128)
+                fallbackDrawable.draw(canvas)
+                out
+            }.getOrNull()
+        }
+        if (bmp != null) {
+            iconCache.put(key, bmp)
+        }
+        return bmp
+    }
+
+    private fun summarizeNotifications(sbns: List<StatusBarNotification>): Map<String, PackageNotificationSummary> {
+        if (sbns.isEmpty()) return emptyMap()
+        val grouped = mutableMapOf<String, MutableList<StatusBarNotification>>()
+        for (sbn in sbns) {
+            val n = sbn.notification ?: continue
+            // Skip group summary duplicates and silent ongoing foreground services unless they carry useful text.
+            if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
+            if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) continue
+            if (sbn.packageName == launcher.packageName) continue
+            grouped.getOrPut(sbn.packageName) { mutableListOf() }.add(sbn)
+        }
+        return grouped.mapValues { (pkg, items) ->
+            val latest = items.maxByOrNull { it.postTime }
+            val extras = latest?.notification?.extras
+            val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val text = (extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                ?: extras?.getCharSequence(Notification.EXTRA_TEXT))
+                ?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val totalCount = items.sumOf { sbn ->
+                val num = sbn.notification.number
+                if (num > 0) num else 1
+            }.coerceAtLeast(items.size)
+            PackageNotificationSummary(
+                packageName = pkg,
+                count = totalCount,
+                latestTitle = title,
+                latestText = text,
+                latestPostTime = latest?.postTime ?: 0L,
+            )
+        }
+    }
+
+    companion object {
+        fun computeSectionKey(label: String): String {
+            val first = label.trim().firstOrNull() ?: return "#"
+            val upper = first.uppercaseChar()
+            return if (upper in 'A'..'Z') upper.toString() else "#"
+        }
+
+        fun isNotificationListenerEnabled(context: Context): Boolean {
+            val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+                ?: return false
+            val pkg = context.packageName
+            return flat.split(':').any { entry ->
+                ComponentName.unflattenFromString(entry)?.packageName == pkg
+            }
+        }
+
+        fun openNotificationListenerSettings(context: Context) {
+            runCatching {
+                val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
+        }
+    }
+}

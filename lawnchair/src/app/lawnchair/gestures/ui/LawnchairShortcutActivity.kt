@@ -119,9 +119,9 @@ class LawnchairShortcutActivity : ComponentActivity() {
     }
 
     companion object {
-        const val START_ACTION = "app.lawnchair.START_ACTION"
-        const val EXTRA_HANDLER = "app.lawnchair.EXTRA_HANDLER"
-        const val EXTRA_RESULT_RECEIVER = "app.lawnchair.EXTRA_RESULT_RECEIVER"
+        const val START_ACTION = "app.winchair.START_ACTION"
+        const val EXTRA_HANDLER = "app.winchair.EXTRA_HANDLER"
+        const val EXTRA_RESULT_RECEIVER = "app.winchair.EXTRA_RESULT_RECEIVER"
         const val GESTURE_SHORTCUT_ID_PREFIX = "gesture:"
 
         fun shouldSkipShortcutBadge(context: Context, si: ShortcutInfo): Boolean {

@@ -54,6 +54,7 @@ import app.lawnchair.ui.preferences.destinations.SelectAppsForDrawerFolder
 import app.lawnchair.ui.preferences.destinations.SelectIconPreference
 import app.lawnchair.ui.preferences.destinations.ShapePreference
 import app.lawnchair.ui.preferences.destinations.SmartspacePreferences
+import app.lawnchair.ui.preferences.destinations.WinChairPreferences
 import app.lawnchair.ui.preferences.destinations.icons.AdvancedIconPreferences
 import app.lawnchair.ui.preferences.destinations.icons.IconPackPreferences
 import app.lawnchair.ui.preferences.destinations.icons.ThemedIconsPreferences
@@ -110,6 +111,10 @@ fun PreferenceNavigation(
         composable<Dummy> {
             DummyPreference()
         }
+
+        composable<WinChair>(
+            deepLinks = getDeepLink(WinChair),
+        ) { WinChairPreferences() }
 
         composable<General>(
             deepLinks = getDeepLink(General),

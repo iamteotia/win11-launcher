@@ -51,6 +51,7 @@ import app.lawnchair.ui.popup.LawnchairShortcut
 import app.lawnchair.util.getThemedIconPacksInstalled
 import app.lawnchair.util.unsafeLazy
 import app.lawnchair.views.LawnchairFloatingSurfaceView
+import app.lawnchair.winchair.WinChairHostController
 import com.android.launcher3.AbstractFloatingView
 import com.android.launcher3.BaseActivity
 import com.android.launcher3.BubbleTextView
@@ -74,6 +75,7 @@ import com.android.launcher3.uioverrides.states.AllAppsState
 import com.android.launcher3.uioverrides.states.BackgroundAppState
 import com.android.launcher3.uioverrides.states.OverviewState
 import com.android.launcher3.util.ActivityOptionsWrapper
+import com.android.launcher3.util.BackPressHandler
 import com.android.launcher3.util.Executors
 import com.android.launcher3.util.RunnableList
 import com.android.launcher3.util.SystemUiController.UI_STATE_BASE_WINDOW
@@ -154,6 +156,7 @@ class LawnchairLauncher : QuickstepLauncher() {
 
     private lateinit var colorScheme: ColorScheme
     private var hasBackGesture = false
+    private val winChairController by unsafeLazy { WinChairHostController(this) }
 
     val gestureController by unsafeLazy { GestureController(this) }
 
@@ -252,6 +255,8 @@ class LawnchairLauncher : QuickstepLauncher() {
         reloadIconsIfNeeded()
 
         AppDatabase.INSTANCE.get(this).checkpointSync()
+
+        winChairController.attach()
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -298,6 +303,9 @@ class LawnchairLauncher : QuickstepLauncher() {
     }
 
     override fun onStateBack() {
+        if (winChairController.handleBack()) {
+            return
+        }
         val searchInput = mAppsView?.searchUiManager?.editText
         val isSearching = mAppsView?.isSearching == true || searchInput?.hasFocus() == true
         if (isSearching) {
@@ -306,6 +314,21 @@ class LawnchairLauncher : QuickstepLauncher() {
         } else {
             super.onStateBack()
         }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (winChairController.handleActivityResult(requestCode, resultCode, data)) {
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    internal fun addBackAnimationCallbackPublic(callback: BackPressHandler) {
+        addBackAnimationCallback(callback)
+    }
+
+    internal fun removeBackAnimationCallbackPublic(callback: BackPressHandler) {
+        removeBackAnimationCallback(callback)
     }
 
     override fun createTouchControllers(): Array<TouchController> {
@@ -473,6 +496,7 @@ class LawnchairLauncher : QuickstepLauncher() {
         super.onResume()
         restartIfPending()
         refreshPredictionContainersFromModel()
+        winChairController.onResume()
 
         dragLayer.viewTreeObserver.addOnDrawListener(
             object : ViewTreeObserver.OnDrawListener {
@@ -500,6 +524,7 @@ class LawnchairLauncher : QuickstepLauncher() {
     }
 
     override fun onDestroy() {
+        winChairController.destroy()
         super.onDestroy()
         // Only actually closes if required, safe to call if not enabled
         SmartspacerClient.close()

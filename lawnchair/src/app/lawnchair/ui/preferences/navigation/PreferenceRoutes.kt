@@ -5,7 +5,7 @@ import app.lawnchair.ui.preferences.destinations.SearchRoute
 import app.lawnchair.ui.preferences.destinations.ShapeRoute
 import kotlinx.serialization.Serializable
 
-private const val URI = "lawnchair://settings"
+private const val URI = "winchair://settings"
 
 /**
  * Represents a route in the Lawnchair preferences navigation graph.
@@ -39,6 +39,11 @@ data object Root : PreferenceRootRoute
 data object Dummy : PreferenceRootRoute
 
 // Top-level destinations
+@Serializable
+data object WinChair : PreferenceRootRoute, PreferenceDeepLink {
+    override val deepLink = "$URI/winchair"
+}
+
 @Serializable
 data object General : PreferenceRootRoute, PreferenceDeepLink {
     override val deepLink = "$URI/general"

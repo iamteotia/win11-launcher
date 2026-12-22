@@ -129,6 +129,7 @@ class LawnchairBackup(
     companion object {
         private const val BACKUP_VERSION = 1
         private const val PREFS_FILE_NAME = "${LauncherFiles.SHARED_PREFERENCES_KEY}.xml"
+        private const val WINCHAIR_PREFS_FILE_NAME = "winchair_prefs.xml"
         private const val PREFS_DB_FILE_NAME = "preferences"
         private const val PREFS_DATASTORE_FILE_NAME = "preferences.preferences_pb"
 
@@ -180,6 +181,7 @@ class LawnchairBackup(
             return mapOf(
                 LAUNCHER_DB_FILE_NAME to launcherDbFile(context, forRestore),
                 PREFS_FILE_NAME to prefsFile(context),
+                WINCHAIR_PREFS_FILE_NAME to winChairPrefsFile(context),
                 PREFS_DB_FILE_NAME to prefsDbFile(context),
                 PREFS_DATASTORE_FILE_NAME to prefsDataStoreFile(context),
             )
@@ -648,6 +650,11 @@ class LawnchairBackup(
         private fun prefsFile(context: Context): File {
             val dir = context.cacheDir.parent
             return File(dir, "shared_prefs/$PREFS_FILE_NAME")
+        }
+
+        private fun winChairPrefsFile(context: Context): File {
+            val dir = context.cacheDir.parent
+            return File(dir, "shared_prefs/$WINCHAIR_PREFS_FILE_NAME")
         }
 
         private fun prefsDbFile(context: Context): File {
