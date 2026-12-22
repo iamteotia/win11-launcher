@@ -151,6 +151,14 @@ fun WinChairPreferences(
             }
 
             WinChairToggleRow(
+                title = "Windows-style monochrome tile glyphs",
+                subtitle = "Render crisp white Android 13+ themed silhouettes inside tiles (falls back to full-color icon if unavailable)",
+                checked = settings.monochromeTileIcons,
+                onCheckedChange = { checked ->
+                    store.updateSettings { it.copy(monochromeTileIcons = checked) }
+                },
+            )
+            WinChairToggleRow(
                 title = "Acrylic / Fluent translucency",
                 subtitle = "Let your wallpaper shine through semi-transparent tiles",
                 checked = settings.acrylicEnabled,

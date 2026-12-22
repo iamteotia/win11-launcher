@@ -1,11 +1,14 @@
 package app.lawnchair.winchair
 
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.Build
 import android.text.format.DateFormat
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -22,11 +25,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 /**
  * Battery-friendly live status provider that only ticks while the launcher is RESUMED.
- * Uses sticky ACTION_BATTERY_CHANGED broadcasts (zero polling wakelocks).
+ * Uses sticky ACTION_BATTERY_CHANGED broadcasts plus lightweight RAM and display Hz reads.
  */
 @Composable
 fun rememberDeviceLiveStatus(refreshIntervalSeconds: Int): State<DeviceLiveStatus> {
@@ -63,14 +67,12 @@ fun rememberDeviceLiveStatus(refreshIntervalSeconds: Int): State<DeviceLiveStatu
 
     LaunchedEffect(lifecycleOwner, refreshIntervalSeconds) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            // Update immediately on resume so clock is never stale after waking Nothing Phone (1).
             statusState.value = formatCurrentStatus(context, batteryPercent, isCharging, batteryTempC, tickCount)
             val delayMs = if (refreshIntervalSeconds <= 0) {
                 60_000L
             } else {
                 (refreshIntervalSeconds.coerceIn(10, 300) * 1000L)
             }
-            // Keep the live clock accurate while also driving periodic live-tile content rotation.
             val stepMs = minOf(delayMs, 15_000L)
             var elapsedMs = 0L
             while (true) {
@@ -104,6 +106,33 @@ private fun formatCurrentStatus(
     val dayOfWeek = SimpleDateFormat("EEEE", locale).format(now)
     val dateText = SimpleDateFormat("MMM d", locale).format(now)
 
+    var ramPct = -1
+    var ramSummary = ""
+    runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        if (am != null) {
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            if (info.totalMem > 0L) {
+                val used = (info.totalMem - info.availMem).coerceAtLeast(0L)
+                ramPct = ((used * 100f) / info.totalMem).roundToInt().coerceIn(0, 100)
+                val usedGb = used / (1024.0 * 1024.0 * 1024.0)
+                val totalGb = info.totalMem / (1024.0 * 1024.0 * 1024.0)
+                ramSummary = "${"%.1f".format(usedGb)}/${"%.0f".format(totalGb)} GB"
+            }
+        }
+    }
+
+    val refreshHz = runCatching {
+        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { context.display }.getOrNull()
+        } else {
+            @Suppress("DEPRECATION")
+            (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay
+        }
+        display?.refreshRate?.roundToInt() ?: 0
+    }.getOrDefault(0)
+
     return DeviceLiveStatus(
         timeText = timeText,
         amPmText = amPmText,
@@ -112,6 +141,9 @@ private fun formatCurrentStatus(
         batteryPercent = batteryPercent,
         isCharging = isCharging,
         batteryTempC = batteryTempC,
+        ramUsedPercent = ramPct,
+        ramSummary = ramSummary,
+        refreshRateHz = refreshHz,
         tickCount = tickCount,
     )
 }

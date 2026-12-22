@@ -32,21 +32,22 @@
 ## Features
 
 ### Windows 10/11 Mobile Home Screen (Live Tiles)
-- **Vertical snap-scrolling Start grid** (4-column unit grid) supporting **Small (1×1)**, **Medium (2×2)**, **Wide (4×2)**, and **Large (4×4)** tiles with deterministic bin-packing.
-- **Edit Mode** (long-press any tile): drag-to-reorder live on the grid, cycle tile size, customize label/accent/live content, unpin, and add apps, built-in live tiles, or Android widgets.
-- **Acrylic / Fluent material styling**: translucent tinted tiles with specular border highlight, adjustable opacity, corner radius (sharp `0dp` Metro to rounded `16dp` Fluent), tile spacing, and pure OLED black backdrop option.
-- **Accent color picker**: choose from curated Metro/Fluent presets (including **Nothing Red**), **Wallpaper-derived** accent colors, or **System** Material You colors.
+- **Vertical snap-scrolling Start grid** (4-column unit grid) supporting **Small (1×1)**, **Medium (2×2)**, **Wide (4×2)**, and **Large (4×4)** tiles with header-aware row snapping and deterministic bin-packing.
+- **Edit Mode** (long-press any tile): drag-to-reorder live on the grid, cycle tile size, customize label/accent/live content, unpin, and add apps, built-in live tiles, or Android widgets (with a touch shield over widgets while arranging).
+- **Windows-style monochrome tile glyphs**: extracts Android 13+ `AdaptiveIconDrawable.monochrome` vector layers as bold pure-white silhouettes inside colored tiles (with automatic full-color fallback and a toggle in **WinChair Settings**).
+- **Acrylic / Fluent material styling**: translucent tinted tiles with specular border highlight and subtle glass sheen, adjustable opacity, corner radius (`0dp` Metro to `16dp` Fluent), tile spacing, frosted pager indicator pill, and pure OLED black backdrop option.
+- **Accent color picker**: curated Metro/Fluent presets (including **Nothing Red**), **Wallpaper-derived** accent colors, or **System** Material You colors.
 - **Live Tile states**:
-  - **Built-in Live Tiles**: Clock & Date (`4×2` / `2×2` / `1×1`) and Device Status (real battery %, charging state, temperature).
+  - **Built-in Live Tiles**: Clock & Date (`4×2` / `2×2` / `1×1`) and Device Status (battery %, horizontal gauge bar, charging state, temperature, live RAM %, and display refresh rate such as `120Hz`).
   - **Notification badge counts & live snippets** via Lawnchair's `NotificationListenerService` bridge (gracefully falls back when permission is not granted).
   - **Battery-friendly refresh**: lifecycle-aware ticker pauses automatically when the launcher is not resumed; zero polling wakelocks.
 - **Embedded Android widgets**: host standard Android `AppWidgetHostView` widgets inside Fluent tile containers.
 
 ### All-Apps List (`AppList`)
 - Swipe horizontally between **Start** and **AppList** (or tap **All apps →**).
-- Instant search bar (press Enter/Go to launch the top match).
+- Instant search bar (press Enter/Go to launch the top match, with clean empty-search state).
 - **Recently used & installed** horizontal strip.
-- Alphabetized sections with accented square/rounded Metro headers, full-screen **A–Z Jump Index overlay**, and a slim right-edge **A–Z quick-scrub rail**.
+- Alphabetized sections with accented square/rounded Metro headers, full-screen **A–Z Jump Index overlay**, and a **thumb-scrubbable right-edge A–Z rail** with haptic ticks and floating letter preview tile.
 - **Hidden apps toggle** synced directly with Lawnchair's Hidden Apps preference.
 - Long-press context menu: **Pin/Unpin to Start**, **Customize Tile**, **App Info**, **Hide/Unhide**, **Uninstall**, and **WinChair Settings**.
 
@@ -95,16 +96,19 @@ build/outputs/apk/lawnWithQuickstepGithub/debug/WinChair.*.github.debug.apk
 
 ## Installing on Android (Nothing Phone 1 / Nothing OS)
 
-1. Download the `.apk` file to your phone (from the build artifact or GitHub Actions).
-2. Tap the downloaded APK in your file manager or browser.
-   - If prompted, enable **Install unknown apps** for that app (**Settings → Apps → Special app access → Install unknown apps**).
-3. Tap **Install** and open **WinChair**.
-4. Set WinChair as your default home app:
-   - Open **Settings → Apps → Default apps → Home app → WinChair** (or **WinChair Settings → Default home app**).
-5. *(Optional)* Enable **Notification Access** for Live Tile badges and notification snippets:
+> **Google Play Protect note (India & Enhanced Fraud Protection regions):** Because WinChair declares `BIND_NOTIFICATION_LISTENER_SERVICE` (for Live Tile badges/snippets) and `BIND_ACCESSIBILITY_SERVICE` (inherited from Lawnchair for optional gestures), tapping the `.apk` directly inside Chrome/GitHub may trigger *"App blocked to protect your device"*. Recommended developer install:
+> ```bash
+> adb install winchair-debug-universal.apk
+> ```
+> Alternatively, for your own trusted build, temporarily pause **Play Store → Profile → Play Protect → ⚙ → Scan apps with Play Protect**, install the APK, and turn it right back **ON**.
+
+1. Download `winchair-debug-universal.apk` from the [`latest` release](https://github.com/iamteotia/win11-launcher/releases/tag/latest) and install via `adb install` (or enable **Install unknown apps** if installing on-device).
+2. Open **WinChair** and set it as your default home app:
+   - **Settings → Apps → Default apps → Home app → WinChair (Debug)** (or **WinChair Settings → Default home app**).
+3. *(Optional)* Enable **Notification Access** for Live Tile badges and notification snippets:
    - Go to **WinChair Settings → WinChair Live Tiles → Enable Notification Access**.
    - **Android 13–15 / Nothing OS sideload tip:** If the toggle is greyed out with *"Restricted setting"*, open **Settings → Apps → WinChair (Debug) → ⋮ (top right) → Allow restricted settings**, then return and enable Notification Access.
-6. *(Optional)* Switch back to the classic Lawnchair workspace anytime via **WinChair Settings → WinChair Live Tiles → Enable Windows 10/11 Start screen**.
+4. *(Optional)* Switch back to the classic Lawnchair workspace anytime via **WinChair Settings → WinChair Live Tiles → Enable Windows 10/11 Start screen**.
 
 ---
 

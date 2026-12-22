@@ -24,6 +24,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -108,6 +109,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -264,24 +266,43 @@ fun WinChairHomeScreen(
             }
         }
 
-        // Subtle Windows 10 Mobile pager indicator dots when idle on Start
+        // Subtle bottom vignette + frosted pill indicator so dots never clash with colored tiles
         if (!editMode && pagerState.currentPage == 0) {
-            Row(
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = (safeBottomPadding + 6.dp)),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                repeat(2) { index ->
-                    val active = pagerState.currentPage == index
-                    Box(
-                        modifier = Modifier
-                            .size(width = if (active) 16.dp else 5.dp, height = 5.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (active) globalAccent else Color.White.copy(alpha = 0.35f),
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.58f),
                             ),
+                        ),
                     )
+                    .padding(top = 18.dp, bottom = safeBottomPadding + 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    repeat(2) { index ->
+                        val active = pagerState.currentPage == index
+                        Box(
+                            modifier = Modifier
+                                .size(width = if (active) 16.dp else 5.dp, height = 5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (active) Color.White else Color.White.copy(alpha = 0.38f),
+                                ),
+                        )
+                    }
                 }
             }
         }
@@ -440,14 +461,21 @@ private fun StartLiveTilePage(
     var draggingTileId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var unitPxCached by remember { mutableFloatStateOf(0f) }
+    var headerHeightPx by remember { mutableFloatStateOf(0f) }
 
-    // Gentle row-snap settle after vertical scroll stops (Windows 10 Mobile Start feel).
-    LaunchedEffect(scrollState.isScrollInProgress, unitPxCached, draggingTileId) {
+    // Gentle row-snap settle relative to the Start header so snapping never clips the header.
+    LaunchedEffect(scrollState.isScrollInProgress, unitPxCached, headerHeightPx, draggingTileId) {
         if (!scrollState.isScrollInProgress && draggingTileId == null && unitPxCached > 0f) {
             val rowStep = unitPxCached + with(density) { gap.toPx() }
             if (rowStep > 1f && scrollState.value > 0 && scrollState.value < scrollState.maxValue) {
-                val nearest = ((scrollState.value / rowStep).roundToInt() * rowStep).roundToInt()
-                    .coerceIn(0, scrollState.maxValue)
+                val anchor = if (settings.showStartHeader) headerHeightPx else 0f
+                val nearest = if (scrollState.value < anchor * 0.65f) {
+                    0
+                } else {
+                    (anchor + ((scrollState.value - anchor) / rowStep).roundToInt() * rowStep)
+                        .roundToInt()
+                        .coerceIn(0, scrollState.maxValue)
+                }
                 if (kotlin.math.abs(nearest - scrollState.value) in 4..(rowStep * 0.45f).toInt()) {
                     scrollState.animateScrollTo(
                         nearest,
@@ -472,19 +500,23 @@ private fun StartLiveTilePage(
                     start = sidePadding,
                     end = sidePadding,
                     top = topPadding + 6.dp,
-                    bottom = bottomPadding + if (editMode) 96.dp else 34.dp,
+                    bottom = bottomPadding + if (editMode) 96.dp else 52.dp,
                 ),
         ) {
             if (settings.showStartHeader) {
-                StartHeaderBar(
-                    liveStatus = liveStatus,
-                    globalAccent = globalAccent,
-                    editMode = editMode,
-                    onSearch = onOpenSearch,
-                    onToggleEdit = { if (editMode) onExitEditMode() else onEnterEditMode() },
-                    onOpenSettings = onOpenWinChairSettings,
-                )
-                Spacer(modifier = Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier.onSizeChanged { headerHeightPx = it.height.toFloat() },
+                ) {
+                    StartHeaderBar(
+                        liveStatus = liveStatus,
+                        globalAccent = globalAccent,
+                        editMode = editMode,
+                        onSearch = onOpenSearch,
+                        onToggleEdit = { if (editMode) onExitEditMode() else onEnterEditMode() },
+                        onOpenSettings = onOpenWinChairSettings,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
             }
 
             if (packed.placements.isEmpty()) {
@@ -1052,10 +1084,29 @@ private fun LiveTileCard(
                             appEntry = appEntry,
                             label = displayLabel,
                             size = tile.size,
+                            useMonochrome = settings.monochromeTileIcons,
                         )
                     }
                 }
             }
+        }
+
+        // Subtle Windows 11 Fluent glass sheen along top edge
+        if (tile.kind != TileKind.WIDGET && settings.fluentBorderHighlight) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.13f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    ),
+            )
         }
 
         // Notification badge pill (top-right) when not in Edit Mode
@@ -1147,18 +1198,24 @@ private fun AppTileIconContent(
     appEntry: WinChairAppEntry?,
     label: String,
     size: TileSize,
+    useMonochrome: Boolean,
 ) {
+    val activeBitmap = if (useMonochrome && appEntry?.monoIconBitmap != null) {
+        appEntry.monoIconBitmap
+    } else {
+        appEntry?.iconBitmap
+    }
     val iconSize = when (size) {
-        TileSize.SMALL -> 28.dp
-        TileSize.MEDIUM -> 46.dp
-        TileSize.WIDE -> 52.dp
-        TileSize.LARGE -> 72.dp
+        TileSize.SMALL -> if (useMonochrome && appEntry?.monoIconBitmap != null) 34.dp else 32.dp
+        TileSize.MEDIUM -> if (useMonochrome && appEntry?.monoIconBitmap != null) 64.dp else 56.dp
+        TileSize.WIDE -> if (useMonochrome && appEntry?.monoIconBitmap != null) 70.dp else 62.dp
+        TileSize.LARGE -> if (useMonochrome && appEntry?.monoIconBitmap != null) 92.dp else 80.dp
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (appEntry?.iconBitmap != null) {
+        if (activeBitmap != null) {
             Image(
-                bitmap = appEntry.iconBitmap.asImageBitmap(),
+                bitmap = activeBitmap.asImageBitmap(),
                 contentDescription = label,
                 modifier = Modifier
                     .size(iconSize)
@@ -1169,7 +1226,7 @@ private fun AppTileIconContent(
             Text(
                 text = label.take(2).uppercase(),
                 color = Color.White,
-                fontSize = if (size == TileSize.SMALL) 16.sp else 28.sp,
+                fontSize = if (size == TileSize.SMALL) 16.sp else 30.sp,
                 fontWeight = FontWeight.Light,
                 modifier = Modifier.align(Alignment.Center),
             )
@@ -1185,7 +1242,7 @@ private fun AppTileIconContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
             )
         }
     }
@@ -1277,14 +1334,21 @@ private fun DeviceStatusLiveTileContent(
     size: TileSize,
     label: String,
 ) {
+    val pct = liveStatus.batteryPercent.coerceIn(0, 100)
+    val gaugeColor = when {
+        liveStatus.isCharging -> Color(0xFF7EE787)
+        liveStatus.batteryPercent in 0..20 -> Color(0xFFFF6B6B)
+        else -> Color(0xFF4CC2FF)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(if (size == TileSize.SMALL) 4.dp else 10.dp),
+            .padding(if (size == TileSize.SMALL) 4.dp else 11.dp),
     ) {
         if (size == TileSize.SMALL) {
             Text(
-                text = if (liveStatus.batteryPercent >= 0) "${liveStatus.batteryPercent}%" else "--",
+                text = if (liveStatus.batteryPercent >= 0) "$pct%" else "--",
                 color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
@@ -1292,8 +1356,10 @@ private fun DeviceStatusLiveTileContent(
             )
         } else {
             Column(
-                modifier = Modifier.align(Alignment.TopStart),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopStart),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1302,13 +1368,13 @@ private fun DeviceStatusLiveTileContent(
                     Icon(
                         imageVector = if (liveStatus.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
                         contentDescription = null,
-                        tint = if (liveStatus.isCharging) Color(0xFF7EE787) else Color.White,
+                        tint = gaugeColor,
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = if (liveStatus.batteryPercent >= 0) "${liveStatus.batteryPercent}%" else "--",
+                        text = if (liveStatus.batteryPercent >= 0) "$pct%" else "--",
                         color = Color.White,
-                        fontSize = if (size == TileSize.LARGE) 40.sp else 26.sp,
+                        fontSize = if (size == TileSize.LARGE) 40.sp else 28.sp,
                         fontWeight = FontWeight.Light,
                     )
                 }
@@ -1322,10 +1388,47 @@ private fun DeviceStatusLiveTileContent(
                     color = Color.White.copy(alpha = 0.72f),
                     fontSize = 11.sp,
                 )
+                if (liveStatus.batteryPercent >= 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(pct / 100f)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(gaugeColor),
+                        )
+                    }
+                }
+                val metrics = listOfNotNull(
+                    if (liveStatus.ramUsedPercent >= 0) "RAM ${liveStatus.ramUsedPercent}%" else null,
+                    if (liveStatus.refreshRateHz > 0) "${liveStatus.refreshRateHz}Hz" else null,
+                ).joinToString(" · ")
+                if (metrics.isNotEmpty()) {
+                    Text(
+                        text = metrics,
+                        color = Color.White.copy(alpha = 0.80f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                if (size != TileSize.MEDIUM && liveStatus.ramSummary.isNotEmpty()) {
+                    Text(
+                        text = "Memory ${liveStatus.ramSummary}",
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 11.sp,
+                    )
+                }
             }
             Text(
                 text = label,
-                color = Color.White.copy(alpha = 0.85f),
+                color = Color.White.copy(alpha = 0.82f),
                 fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.BottomStart),
             )
@@ -1615,7 +1718,7 @@ private fun AppListPage(
                                     items(recentApps, key = { "recent_${it.componentKey}" }) { app ->
                                         Column(
                                             modifier = Modifier
-                                                .width(64.dp)
+                                                .width(68.dp)
                                                 .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
                                                 .combinedClickable(
                                                     onClick = { onLaunchApp(app) },
@@ -1624,24 +1727,29 @@ private fun AppListPage(
                                                 .padding(vertical = 4.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {
+                                            val recentBmp = if (settings.showAppListAlphabetBadges && settings.monochromeTileIcons && app.monoIconBitmap != null) {
+                                                app.monoIconBitmap
+                                            } else {
+                                                app.iconBitmap
+                                            }
                                             Box(
                                                 modifier = Modifier
-                                                    .size(46.dp)
+                                                    .size(48.dp)
                                                     .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
                                                     .background(
                                                         if (settings.showAppListAlphabetBadges) {
-                                                            globalAccent.copy(alpha = 0.85f)
+                                                            globalAccent.copy(alpha = 0.88f)
                                                         } else {
                                                             Color.White.copy(alpha = 0.1f)
                                                         },
                                                     ),
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                app.iconBitmap?.let { bmp ->
+                                                recentBmp?.let { bmp ->
                                                     Image(
                                                         bitmap = bmp.asImageBitmap(),
                                                         contentDescription = app.label,
-                                                        modifier = Modifier.size(30.dp),
+                                                        modifier = Modifier.size(32.dp),
                                                     )
                                                 }
                                             }
@@ -1656,6 +1764,40 @@ private fun AppListPage(
                                             )
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    if (listItems.isEmpty() && searchQuery.isNotBlank()) {
+                        item(key = "empty_search") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp, horizontal = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(36.dp),
+                                )
+                                Text(
+                                    text = "No apps match \"$searchQuery\"",
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 15.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(globalAccent)
+                                        .clickable { searchQuery = "" }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                ) {
+                                    Text("Clear search", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
@@ -1707,6 +1849,11 @@ private fun AppListPage(
                                         .padding(vertical = 7.dp, horizontal = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    val rowBmp = if (settings.showAppListAlphabetBadges && settings.monochromeTileIcons && app.monoIconBitmap != null) {
+                                        app.monoIconBitmap
+                                    } else {
+                                        app.iconBitmap
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .size(40.dp)
@@ -1720,12 +1867,12 @@ private fun AppListPage(
                                             ),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        app.iconBitmap?.let { bmp ->
+                                        rowBmp?.let { bmp ->
                                             Image(
                                                 bitmap = bmp.asImageBitmap(),
                                                 contentDescription = app.label,
                                                 modifier = Modifier
-                                                    .size(if (settings.showAppListAlphabetBadges) 26.dp else 36.dp)
+                                                    .size(if (settings.showAppListAlphabetBadges) 28.dp else 36.dp)
                                                     .alpha(if (app.isHidden) 0.5f else 1f),
                                             )
                                         }
@@ -1782,33 +1929,97 @@ private fun AppListPage(
                     }
                 }
 
-                // Slim right-edge A–Z quick-jump rail
+                // Slim right-edge A–Z quick-jump & thumb-scrub rail
                 val railLetters = remember { listOf("#") + ('A'..'Z').map { it.toString() } }
-                Column(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .padding(end = 4.dp, top = 8.dp, bottom = 12.dp)
-                        .width(20.dp),
-                    verticalArrangement = Arrangement.SpaceEvenly,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    railLetters.forEach { letter ->
-                        val active = letter in availableSections
-                        Text(
-                            text = letter,
-                            color = if (active) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
-                            fontSize = 9.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier
-                                .clickable(enabled = active) {
-                                    sectionIndices[letter]?.let { idx ->
-                                        scope.launch {
-                                            listState.animateScrollToItem(idx + offsetForHeaderAndRecents)
-                                        }
-                                    }
+                val railHaptic = LocalHapticFeedback.current
+                val currentIndices by rememberUpdatedState(sectionIndices)
+                val currentOffset by rememberUpdatedState(offsetForHeaderAndRecents)
+                var railHeightPx by remember { mutableFloatStateOf(1f) }
+                var scrubbingLetter by remember { mutableStateOf<String?>(null) }
+
+                fun jumpToLetterAtY(yPx: Float) {
+                    val fraction = (yPx / railHeightPx.coerceAtLeast(1f)).coerceIn(0f, 0.999f)
+                    val index = (fraction * railLetters.size).toInt().coerceIn(0, railLetters.lastIndex)
+                    val letter = railLetters[index]
+                    if (letter != scrubbingLetter) {
+                        scrubbingLetter = letter
+                        currentIndices[letter]?.let { idx ->
+                            railHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch {
+                                listState.scrollToItem(idx + currentOffset)
+                            }
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxHeight()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(end = 4.dp, top = 8.dp, bottom = 12.dp)
+                            .width(22.dp)
+                            .onSizeChanged { railHeightPx = it.height.toFloat() }
+                            .pointerInput(Unit) {
+                                detectTapGestures { offset ->
+                                    jumpToLetterAtY(offset.y)
+                                    scrubbingLetter = null
                                 }
-                                .padding(vertical = 1.dp),
-                        )
+                            }
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { offset ->
+                                        keyboard?.hide()
+                                        jumpToLetterAtY(offset.y)
+                                    },
+                                    onDragEnd = { scrubbingLetter = null },
+                                    onDragCancel = { scrubbingLetter = null },
+                                    onVerticalDrag = { change, _ ->
+                                        change.consume()
+                                        jumpToLetterAtY(change.position.y)
+                                    },
+                                )
+                            },
+                        verticalArrangement = Arrangement.SpaceEvenly,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        railLetters.forEach { letter ->
+                            val active = letter in availableSections
+                            val isScrubbing = scrubbingLetter == letter
+                            Text(
+                                text = letter,
+                                color = when {
+                                    isScrubbing -> globalAccent
+                                    active -> Color.White.copy(alpha = 0.88f)
+                                    else -> Color.White.copy(alpha = 0.22f)
+                                },
+                                fontSize = if (isScrubbing) 11.sp else 9.sp,
+                                fontWeight = if (active || isScrubbing) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.padding(vertical = 1.dp),
+                            )
+                        }
+                    }
+
+                    // Floating Fluent letter preview badge while scrubbing
+                    scrubbingLetter?.let { letter ->
+                        if (letter in availableSections) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .offset(x = (-68).dp)
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
+                                    .background(globalAccent.copy(alpha = 0.94f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(settings.cornerRadiusDp.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = letter,
+                                    color = Color.White,
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.Light,
+                                )
+                            }
+                        }
                     }
                 }
             }

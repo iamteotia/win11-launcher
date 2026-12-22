@@ -80,6 +80,7 @@ data class WinChairSettings(
     val showRecentAppsSection: Boolean = true,
     val showHiddenAppsInAppList: Boolean = false,
     val fluentBorderHighlight: Boolean = true,
+    val monochromeTileIcons: Boolean = true,
 )
 
 data class WinChairAccentPreset(
@@ -116,6 +117,7 @@ data class WinChairAppEntry(
     val label: String,
     val sectionKey: String,
     val iconBitmap: Bitmap?,
+    val monoIconBitmap: Bitmap? = null,
     val firstInstallTime: Long = 0L,
     val isHidden: Boolean = false,
     val isWorkProfile: Boolean = false,
@@ -138,5 +140,8 @@ data class DeviceLiveStatus(
     val batteryPercent: Int = -1,
     val isCharging: Boolean = false,
     val batteryTempC: Float? = null,
+    val ramUsedPercent: Int = -1,
+    val ramSummary: String = "",
+    val refreshRateHz: Int = 0,
     val tickCount: Long = 0L,
 )

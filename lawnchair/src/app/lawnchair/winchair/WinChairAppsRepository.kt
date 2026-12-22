@@ -4,9 +4,13 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.os.Build
 import android.os.Process
 import android.provider.Settings
 import android.service.notification.StatusBarNotification
@@ -16,6 +20,7 @@ import app.lawnchair.NotificationManager
 import app.lawnchair.preferences2.PreferenceManager2
 import com.android.launcher3.Launcher
 import com.android.launcher3.allapps.AllAppsStore
+import com.android.launcher3.icons.BitmapInfo
 import com.android.launcher3.model.data.AppInfo
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +37,7 @@ import kotlinx.coroutines.launch
 /**
  * Bridges Lawnchair's AllAppsStore (icon packs, themed icons, labels, work profile),
  * NotificationManager (NotificationListenerService), and hidden apps preferences into WinChair.
+ * Also extracts Android 13+ monochrome vector glyphs for authentic Windows 10/11 Mobile tiles.
  */
 class WinChairAppsRepository(
     private val launcher: Launcher,
@@ -40,6 +46,8 @@ class WinChairAppsRepository(
     private val prefs2 = PreferenceManager2.getInstance(launcher)
     private val notificationManager = NotificationManager.INSTANCE.get(launcher)
     private val iconCache = LruCache<String, Bitmap>(220)
+    private val monoCache = LruCache<String, Bitmap>(220)
+    private val monoChecked = mutableSetOf<String>()
     private val installTimeCache = mutableMapOf<String, Long>()
 
     private val _apps = MutableStateFlow<List<WinChairAppEntry>>(emptyList())
@@ -91,6 +99,7 @@ class WinChairAppsRepository(
                 ?: component.packageName
             val section = computeSectionKey(label)
             val bitmap = resolveIconBitmap(info, key)
+            val monoBitmap = resolveMonochromeGlyph(component, key)
             val installTime = installTimeCache[component.packageName] ?: 0L
 
             WinChairAppEntry(
@@ -100,9 +109,10 @@ class WinChairAppsRepository(
                 label = label,
                 sectionKey = section,
                 iconBitmap = bitmap,
+                monoIconBitmap = monoBitmap,
                 firstInstallTime = installTime,
                 isHidden = key in hidden,
-                isWorkProfile = info.user != null && info.user != myUser,
+                isWorkProfile = info.user != myUser,
                 itemInfoRef = info,
             )
         }.sortedWith(
@@ -208,9 +218,7 @@ class WinChairAppsRepository(
     }
 
     private fun resolveIconBitmap(info: AppInfo, key: String): Bitmap? {
-        val isLowRes = info.bitmap == null ||
-            info.bitmap === com.android.launcher3.icons.BitmapInfo.LOW_RES_INFO ||
-            (info.bitmap.icon?.width ?: 0) <= 1
+        val isLowRes = info.bitmap === BitmapInfo.LOW_RES_INFO || info.bitmap.icon.width <= 1
         if (!isLowRes) {
             iconCache.get(key)?.let { return it }
         }
@@ -242,12 +250,44 @@ class WinChairAppsRepository(
         return bmp
     }
 
+    /**
+     * Extracts Android 13+ AdaptiveIconDrawable.monochrome and renders it crisp pure white,
+     * cropped past the ~20% adaptive safe-zone padding so Metro/Fluent tiles show bold silhouettes.
+     */
+    private fun resolveMonochromeGlyph(component: ComponentName, key: String): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        monoCache.get(key)?.let { return it }
+        if (key in monoChecked) return null
+        monoChecked.add(key)
+
+        val bmp = runCatching {
+            val pm = launcher.packageManager
+            val raw = runCatching { pm.getActivityIcon(component) }.getOrNull()
+                ?: pm.getApplicationIcon(component.packageName)
+            val adaptive = raw as? AdaptiveIconDrawable ?: return@runCatching null
+            val mono = adaptive.monochrome?.mutate() ?: return@runCatching null
+            val size = 192
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            // Expand bounds past AdaptiveIconDrawable's outer safe-zone padding so glyph fills cleanly.
+            val bleed = (size * 0.24f).toInt()
+            mono.colorFilter = PorterDuffColorFilter(AndroidColor.WHITE, PorterDuff.Mode.SRC_IN)
+            mono.setBounds(-bleed, -bleed, size + bleed, size + bleed)
+            mono.draw(canvas)
+            out
+        }.getOrNull()
+
+        if (bmp != null) {
+            monoCache.put(key, bmp)
+        }
+        return bmp
+    }
+
     private fun summarizeNotifications(sbns: List<StatusBarNotification>): Map<String, PackageNotificationSummary> {
         if (sbns.isEmpty()) return emptyMap()
         val grouped = mutableMapOf<String, MutableList<StatusBarNotification>>()
         for (sbn in sbns) {
             val n = sbn.notification ?: continue
-            // Skip group summary duplicates and silent ongoing foreground services unless they carry useful text.
             if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
             if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) continue
             if (sbn.packageName == launcher.packageName) continue
