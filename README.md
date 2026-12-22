@@ -8,6 +8,27 @@
 
 ---
 
+## Screenshots
+
+*Running on Nothing Phone (1):*
+
+<table>
+  <tr>
+    <td align="center"><b>Start (Live Tiles)</b></td>
+    <td align="center"><b>Start (Scrolled)</b></td>
+    <td align="center"><b>All Apps List</b></td>
+    <td align="center"><b>A–Z Jump Index</b></td>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/screenshots/winchair-start-top.png" alt="WinChair Start screen with Clock and Date wide tile, Phone, Chrome, Messages, Camera, Device Status battery tile, and 1x1 small tiles" width="210"></td>
+    <td><img src="docs/assets/screenshots/winchair-start-scrolled.png" alt="WinChair scrolled Start screen showing Photos wide tile, Gmail, Spotify, YMusic, Maps tiles, and All apps button" width="210"></td>
+    <td><img src="docs/assets/screenshots/winchair-applist.png" alt="WinChair alphabetized All apps list with instant search bar, recently used and installed strip, accented letter headers, and right-edge A-Z rail" width="210"></td>
+    <td><img src="docs/assets/screenshots/winchair-alphabet-jump.png" alt="WinChair Windows 10 Mobile style A-Z Jump to letter overlay grid with active letters highlighted in Fluent Blue" width="210"></td>
+  </tr>
+</table>
+
+---
+
 ## Features
 
 ### Windows 10/11 Mobile Home Screen (Live Tiles)
