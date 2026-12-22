@@ -47,12 +47,17 @@
 
 ## Download & Build APK
 
-### Option 1: GitHub Actions (Recommended)
-Every push to `16-dev` / `main` / `master` (or manual run via **Actions → Build WinChair APK → Run workflow**) compiles a universal APK via [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) and uploads it as a workflow artifact:
-- `winchair-debug-apk` — `WinChair.<version>.github.debug.apk` (installable immediately)
-- `winchair-release-apk` — `WinChair.<version>.github.release.apk` (selectable via `workflow_dispatch`; signed with `KEYSTORE` secrets if configured, otherwise falls back to debug signing)
+### Option 1: Direct Download (GitHub Releases — Recommended for phones)
+Every push to `16-dev` / `main` / `master` builds and publishes a direct-download universal APK to the rolling **`latest`** release (no zip extraction needed):
+- **Releases page:** [WinChair Latest Release](https://github.com/iamteotia/win11-launcher/releases/tag/latest)
+- Direct assets: `winchair-debug-universal.apk` (and `winchair-release-universal.apk` when triggered via `workflow_dispatch`)
 
-### Option 2: Local Build (Android Studio / CLI)
+### Option 2: GitHub Actions Artifacts
+Manual runs via **Actions → Build WinChair APK → Run workflow** also compile and upload artifacts via [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml):
+- `winchair-debug-apk` — `winchair-debug-universal.apk` (installable immediately)
+- `winchair-release-apk` — `winchair-release-universal.apk` (selectable via `workflow_dispatch`; signed with `KEYSTORE` secrets if configured, otherwise falls back to debug signing)
+
+### Option 3: Local Build (Android Studio / CLI)
 Requirements: **JDK 21**, **Android SDK Platform 37.2**, **Build Tools 37.0.0**, and initialized git submodules.
 
 ```bash

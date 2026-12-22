@@ -21,6 +21,14 @@ on:
           - debug
           - release
           - both
+      publish_release:
+        description: 'Publish/update rolling GitHub Release ("latest") with direct .apk link'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -72,20 +80,26 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.build_variant == 'debug' || inputs.build_variant == 'both' }}
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx5g -Dfile.encoding=UTF-8 -Dorg.gradle.daemon=false"
-        run: ./gradlew assembleLawnWithQuickstepGithubDebug --no-daemon --stacktrace
+        run: |
+          ./gradlew assembleLawnWithQuickstepGithubDebug --no-daemon --stacktrace
+          cp build/outputs/apk/lawnWithQuickstepGithub/debug/*.apk winchair-debug-universal.apk
+          sha256sum winchair-debug-universal.apk
 
       - name: Build WinChair universal Release APK
         if: ${{ inputs.build_variant == 'release' || inputs.build_variant == 'both' }}
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx5g -Dfile.encoding=UTF-8 -Dorg.gradle.daemon=false"
-        run: ./gradlew assembleLawnWithQuickstepGithubRelease --no-daemon --stacktrace
+        run: |
+          ./gradlew assembleLawnWithQuickstepGithubRelease --no-daemon --stacktrace
+          cp build/outputs/apk/lawnWithQuickstepGithub/release/*.apk winchair-release-universal.apk
+          sha256sum winchair-release-universal.apk
 
       - name: Upload Debug APK artifact
         if: ${{ github.event_name == 'push' || inputs.build_variant == 'debug' || inputs.build_variant == 'both' }}
         uses: actions/upload-artifact@v4
         with:
           name: winchair-debug-apk
-          path: build/outputs/apk/lawnWithQuickstepGithub/debug/*.apk
+          path: winchair-debug-universal.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -94,6 +108,51 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: winchair-release-apk
-          path: build/outputs/apk/lawnWithQuickstepGithub/release/*.apk
+          path: winchair-release-universal.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish rolling GitHub Release ("latest") with direct APK download
+        if: ${{ github.event_name == 'push' || inputs.publish_release != false }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          ASSETS=()
+          CHECKSUMS=""
+          if [ -f winchair-debug-universal.apk ]; then
+            ASSETS+=(winchair-debug-universal.apk)
+            CHECKSUMS+="- \`winchair-debug-universal.apk\` — SHA-256: \`$(sha256sum winchair-debug-universal.apk | awk '{print $1}')\`"$'\n'
+          fi
+          if [ -f winchair-release-universal.apk ]; then
+            ASSETS+=(winchair-release-universal.apk)
+            CHECKSUMS+="- \`winchair-release-universal.apk\` — SHA-256: \`$(sha256sum winchair-release-universal.apk | awk '{print $1}')\`"$'\n'
+          fi
+          if [ ${#ASSETS[@]} -eq 0 ]; then
+            echo "No APK assets found to release."
+            exit 1
+          fi
+          gh release delete "latest" -y --cleanup-tag 2>/dev/null || true
+          cat > release_notes.md <<EOF
+          ## WinChair Latest Build (\`${SHORT_SHA}\`)
+
+          Universal APK (includes \`arm64-v8a\` for **Nothing Phone (1)**) built automatically from \`${GITHUB_REF_NAME}\`.
+
+          ### Direct Downloads & Checksums
+          ${CHECKSUMS}
+
+          ### Package Info
+          - **Debug Package ID:** \`app.winchair.launcher.debug\` (co-installs alongside stock Lawnchair)
+          - **Release Package ID:** \`app.winchair.launcher\`
+          - **Min/Target SDK:** API 26 / API 37
+
+          ### Quick Install (Nothing Phone 1 / Android 14–16)
+          1. Tap the \`.apk\` above to download directly and install (allow **Install unknown apps** if prompted).
+          2. Set default launcher: **Settings → Apps → Default apps → Home app → WinChair**.
+          3. *(Optional)* For Live Tile badges/snippets, enable Notification Access in **WinChair Settings → WinChair Live Tiles**. On Android 13–15 / Nothing OS, if greyed out, open **App Info → ⋮ → Allow restricted settings** first.
+          EOF
+          gh release create "latest" "${ASSETS[@]}" \
+            --target "${GITHUB_SHA}" \
+            --prerelease \
+            --title "WinChair Latest (${SHORT_SHA})" \
+            --notes-file release_notes.md

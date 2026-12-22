@@ -1,6 +1,8 @@
 package app.lawnchair.winchair
 
 import android.appwidget.AppWidgetManager
+import android.content.Intent
+import android.provider.AlarmClock
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedContent
@@ -90,6 +92,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -194,6 +197,7 @@ fun WinChairHomeScreen(
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
+            userScrollEnabled = !editMode,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             when (page) {
@@ -537,6 +541,11 @@ private fun StartLiveTilePage(
                             val appEntry = tile.componentKey?.let { appsByKey[it] }
                             val notifSummary = tile.packageName?.let { notifications[it] }
 
+                            val currentPlacements by rememberUpdatedState(packed.placements)
+                            val currentPlacement by rememberUpdatedState(placement)
+                            val currentBaseX by rememberUpdatedState(baseX)
+                            val currentBaseY by rememberUpdatedState(baseY)
+
                             Box(
                                 modifier = Modifier
                                     .offset {
@@ -557,7 +566,7 @@ private fun StartLiveTilePage(
                                         scaleY = scale
                                         alpha = if (isDragging) 0.92f else 1f
                                     }
-                                    .pointerInput(editMode, tile.id, packed.placements) {
+                                    .pointerInput(editMode, tile.id) {
                                         if (!editMode) return@pointerInput
                                         detectDragGestures(
                                             onDragStart = {
@@ -576,9 +585,11 @@ private fun StartLiveTilePage(
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
                                                 dragOffset += dragAmount
-                                                val centerX = baseX + dragOffset.x + (placement.spanX * unitPx) / 2f
-                                                val centerY = baseY + dragOffset.y + (placement.spanY * unitPx) / 2f
-                                                val target = packed.placements.firstOrNull { other ->
+                                                val p = currentPlacement
+                                                val placementsNow = currentPlacements
+                                                val centerX = currentBaseX + dragOffset.x + (p.spanX * unitPx) / 2f
+                                                val centerY = currentBaseY + dragOffset.y + (p.spanY * unitPx) / 2f
+                                                val target = placementsNow.firstOrNull { other ->
                                                     if (other.tile.id == tile.id) return@firstOrNull false
                                                     val ox = other.column * stepPx
                                                     val oy = other.row * stepPx
@@ -587,15 +598,11 @@ private fun StartLiveTilePage(
                                                     centerX in ox..(ox + ow) && centerY in oy..(oy + oh)
                                                 }
                                                 if (target != null) {
+                                                    dragOffset -= Offset(
+                                                        (target.column - p.column) * stepPx,
+                                                        (target.row - p.row) * stepPx,
+                                                    )
                                                     onSwapTiles(tile.id, target.tile.id)
-                                                    // Adjust dragOffset slightly so dragged tile tracks finger cleanly.
-                                                    val newPlacement = packed.placements.firstOrNull { it.tile.id == target.tile.id }
-                                                    if (newPlacement != null) {
-                                                        dragOffset -= Offset(
-                                                            (newPlacement.column - placement.column) * stepPx,
-                                                            (newPlacement.row - placement.row) * stepPx,
-                                                        )
-                                                    }
                                                 }
                                             },
                                         )
@@ -622,7 +629,17 @@ private fun StartLiveTilePage(
                                                         onLaunchPackage(tile.packageName)
                                                     }
                                                 }
-                                                TileKind.CLOCK -> onLaunchPackage("com.google.android.deskclock")
+                                                TileKind.CLOCK -> {
+                                                    val opened = runCatching {
+                                                        launcher.startActivity(
+                                                            Intent(AlarmClock.ACTION_SHOW_ALARMS)
+                                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                        )
+                                                    }.isSuccess
+                                                    if (!opened) {
+                                                        onLaunchPackage("com.google.android.deskclock")
+                                                    }
+                                                }
                                                 TileKind.DEVICE_STATUS -> onOpenSettings()
                                                 TileKind.WIDGET -> Unit
                                             }
@@ -960,11 +977,24 @@ private fun LiveTileCard(
                 label = displayLabel,
             )
 
-            TileKind.WIDGET -> WidgetTileContent(
-                launcher = launcher,
-                appWidgetId = tile.appWidgetId,
-                label = displayLabel,
-            )
+            TileKind.WIDGET -> Box(modifier = Modifier.fillMaxSize()) {
+                WidgetTileContent(
+                    launcher = launcher,
+                    appWidgetId = tile.appWidgetId,
+                    label = displayLabel,
+                )
+                if (editMode) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.22f))
+                            .combinedClickable(
+                                onClick = onClick,
+                                onLongClick = onLongClick,
+                            ),
+                    )
+                }
+            }
 
             TileKind.APP -> {
                 AnimatedContent(

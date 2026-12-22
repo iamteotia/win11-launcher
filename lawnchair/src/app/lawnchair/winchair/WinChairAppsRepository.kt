@@ -17,7 +17,6 @@ import app.lawnchair.preferences2.PreferenceManager2
 import com.android.launcher3.Launcher
 import com.android.launcher3.allapps.AllAppsStore
 import com.android.launcher3.model.data.AppInfo
-import com.patrykmichalik.opto.core.firstBlocking
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -197,7 +197,7 @@ class WinChairAppsRepository(
 
     fun toggleHidden(entry: WinChairAppEntry) {
         scope.launch {
-            val current = runCatching { prefs2.hiddenApps.firstBlocking() }.getOrDefault(emptySet()).toMutableSet()
+            val current = runCatching { prefs2.hiddenApps.get().first() }.getOrDefault(emptySet()).toMutableSet()
             if (entry.componentKey in current) {
                 current.remove(entry.componentKey)
             } else {
@@ -208,7 +208,12 @@ class WinChairAppsRepository(
     }
 
     private fun resolveIconBitmap(info: AppInfo, key: String): Bitmap? {
-        iconCache.get(key)?.let { return it }
+        val isLowRes = info.bitmap == null ||
+            info.bitmap === com.android.launcher3.icons.BitmapInfo.LOW_RES_INFO ||
+            (info.bitmap.icon?.width ?: 0) <= 1
+        if (!isLowRes) {
+            iconCache.get(key)?.let { return it }
+        }
         val bmp = runCatching {
             val drawable = info.newIcon(launcher)
             val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: 144
@@ -231,7 +236,7 @@ class WinChairAppsRepository(
                 out
             }.getOrNull()
         }
-        if (bmp != null) {
+        if (bmp != null && !isLowRes) {
             iconCache.put(key, bmp)
         }
         return bmp

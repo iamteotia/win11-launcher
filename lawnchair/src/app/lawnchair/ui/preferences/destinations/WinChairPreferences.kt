@@ -343,9 +343,13 @@ fun WinChairPreferences(
                     }
                     Button(
                         onClick = {
-                            // Clear seeded tiles so next launcher resume re-seeds from current apps.
                             store.resetToDefaultTiles(emptyList())
                             store.updateSettings { it.copy(enabled = true) }
+                            android.widget.Toast.makeText(
+                                context,
+                                "Start tiles reset — return Home to reload defaults",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
                     ) {
