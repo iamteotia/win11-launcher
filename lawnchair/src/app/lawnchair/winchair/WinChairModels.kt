@@ -143,5 +143,6 @@ data class DeviceLiveStatus(
     val ramUsedPercent: Int = -1,
     val ramSummary: String = "",
     val refreshRateHz: Int = 0,
+    val nextAlarmText: String? = null,
     val tickCount: Long = 0L,
 )

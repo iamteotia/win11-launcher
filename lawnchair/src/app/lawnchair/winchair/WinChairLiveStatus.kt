@@ -1,6 +1,7 @@
 package app.lawnchair.winchair
 
 import android.app.ActivityManager
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -133,6 +134,17 @@ private fun formatCurrentStatus(
         display?.refreshRate?.roundToInt() ?: 0
     }.getOrDefault(0)
 
+    val nextAlarmText = runCatching {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val triggerMs = am?.nextAlarmClock?.triggerTime ?: 0L
+        if (triggerMs > 0L) {
+            val pattern = if (is24Hour) "EEE HH:mm" else "EEE h:mm a"
+            SimpleDateFormat(pattern, locale).format(Date(triggerMs))
+        } else {
+            null
+        }
+    }.getOrNull()
+
     return DeviceLiveStatus(
         timeText = timeText,
         amPmText = amPmText,
@@ -144,6 +156,7 @@ private fun formatCurrentStatus(
         ramUsedPercent = ramPct,
         ramSummary = ramSummary,
         refreshRateHz = refreshHz,
+        nextAlarmText = nextAlarmText,
         tickCount = tickCount,
     )
 }

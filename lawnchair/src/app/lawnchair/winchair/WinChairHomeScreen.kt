@@ -52,6 +52,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
@@ -66,6 +68,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Check
@@ -108,6 +111,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -316,6 +322,7 @@ fun WinChairHomeScreen(
             isPinned = pinnedTile != null,
             accentColor = globalAccent,
             cornerRadiusDp = settings.cornerRadiusDp,
+            useMonochrome = settings.monochromeTileIcons,
             onDismiss = { contextMenuApp = null },
             onPinToggle = {
                 if (pinnedTile != null) {
@@ -337,16 +344,24 @@ fun WinChairHomeScreen(
 
     // Tile customize dialog
     editingTile?.let { tile ->
+        val appForTile = tile.componentKey?.let { appsByKey[it] }
         val defaultLabel = when (tile.kind) {
             TileKind.CLOCK -> "Clock & Date"
             TileKind.DEVICE_STATUS -> "Device Status"
             TileKind.WIDGET -> tile.customLabel ?: "Widget"
-            TileKind.APP -> appsByKey[tile.componentKey]?.label ?: tile.packageName ?: "App"
+            TileKind.APP -> appForTile?.label ?: tile.packageName ?: "App"
+        }
+        val previewBmp = if (settings.monochromeTileIcons && appForTile?.monoIconBitmap != null) {
+            appForTile.monoIconBitmap
+        } else {
+            appForTile?.iconBitmap
         }
         WinChairTileCustomizeDialog(
             tile = tile,
             defaultLabel = defaultLabel,
             globalAccentColor = globalAccent,
+            previewBitmap = previewBmp,
+            cornerRadiusDp = settings.cornerRadiusDp,
             onDismiss = { editingTile = null },
             onSave = { size, label, accent, showLive ->
                 store.customizeTile(tile.id, size, label, accent, showLive)
@@ -365,6 +380,7 @@ fun WinChairHomeScreen(
             apps = apps.filter { !it.isHidden },
             pinnedKeys = pinnedKeys,
             accentColor = globalAccent,
+            useMonochrome = settings.monochromeTileIcons,
             onDismiss = { showAppPicker = false },
             onPick = { app -> store.pinApp(app) },
         )
@@ -841,8 +857,16 @@ private fun HeaderIconButton(
     tint: Color = Color.White.copy(alpha = 0.9f),
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(38.dp)) {
-        Icon(imageVector = icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(20.dp))
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .padding(start = 4.dp)
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(0.6.dp, Color.White.copy(alpha = 0.14f), CircleShape),
+    ) {
+        Icon(imageVector = icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -981,9 +1005,21 @@ private fun LiveTileCard(
     val phaseOffset = remember(tile.id) { kotlin.math.abs(tile.id.hashCode()) % 2 }
     val showSnippetFrame = showNotifSnippet && ((liveStatus.tickCount + phaseOffset) % 2L == 1L)
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed && !editMode) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessHigh),
+        label = "pressScale_${tile.id}",
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clip(shape)
             .background(tileBackgroundBrush)
             .border(
@@ -992,6 +1028,8 @@ private fun LiveTileCard(
                 shape = shape,
             )
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick,
             ),
@@ -1324,6 +1362,28 @@ private fun ClockLiveTileContent(
                 fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.BottomStart),
             )
+            liveStatus.nextAlarmText?.let { alarm ->
+                if (size != TileSize.MEDIUM) {
+                    Row(
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Alarm,
+                            contentDescription = "Next alarm",
+                            tint = Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = alarm,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1606,13 +1666,24 @@ private fun AppListPage(
                         tint = Color.White,
                     )
                 }
-                Text(
-                    text = "All apps",
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Light,
+                Row(
                     modifier = Modifier.weight(1f),
-                )
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "All apps",
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Light,
+                    )
+                    Text(
+                        text = "${visibleApps.size}",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
                 IconButton(onClick = onToggleShowHidden, modifier = Modifier.size(38.dp)) {
                     Icon(
                         imageVector = if (settings.showHiddenAppsInAppList) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
@@ -1697,12 +1768,26 @@ private fun AppListPage(
                 }
             }
 
+            // Dismiss keyboard automatically when scrolling the alphabetized AppList
+            val hideKeyboardOnScroll = remember(keyboard) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (source == NestedScrollSource.UserInput && kotlin.math.abs(available.y) > 4f) {
+                            keyboard?.hide()
+                        }
+                        return Offset.Zero
+                    }
+                }
+            }
+
             // Main alphabetized list + right-edge A–Z rail
             Row(modifier = Modifier.weight(1f)) {
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 24.dp),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .nestedScroll(hideKeyboardOnScroll),
                 ) {
                     if (recentApps.isNotEmpty()) {
                         item(key = "recent_section") {

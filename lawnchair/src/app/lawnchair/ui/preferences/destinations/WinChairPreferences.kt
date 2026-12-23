@@ -19,9 +19,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -31,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -66,15 +72,110 @@ fun WinChairPreferences(
     var notifListenerEnabled by remember {
         mutableStateOf(WinChairAppsRepository.isNotificationListenerEnabled(context))
     }
+    var showResetConfirm by remember { mutableStateOf(false) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         notifListenerEnabled = WinChairAppsRepository.isNotificationListenerEnabled(context)
+    }
+
+    val previewAccent = Color(settings.accentColorArgb.toInt())
+    val previewAlpha = if (settings.acrylicEnabled) settings.tileOpacity.coerceIn(0.25f, 1f) else 1f
+    val previewRadius = settings.cornerRadiusDp.dp
+    val previewGap = settings.tileGapDp.dp
+    val previewBorder = if (settings.fluentBorderHighlight) {
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.08f)))
+    } else {
+        Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
     }
 
     PreferenceLayout(
         label = "WinChair Live Tiles",
         modifier = modifier,
     ) {
+        PreferenceGroup(heading = "Live Preview") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (settings.showWallpaperBackdrop) {
+                            Brush.linearGradient(
+                                listOf(
+                                    Color(0xFF1A233A).copy(alpha = 1f - (settings.startBackdropDim * 0.65f)),
+                                    Color(0xFF0A0D14),
+                                ),
+                            )
+                        } else {
+                            Brush.linearGradient(listOf(Color.Black, Color.Black))
+                        },
+                    )
+                    .padding(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(previewGap),
+                ) {
+                    // Mini Clock 2x1 preview
+                    Box(
+                        modifier = Modifier
+                            .weight(2f)
+                            .height(74.dp)
+                            .clip(RoundedCornerShape(previewRadius))
+                            .background(previewAccent.copy(alpha = previewAlpha))
+                            .border(0.9.dp, previewBorder, RoundedCornerShape(previewRadius))
+                            .padding(10.dp),
+                    ) {
+                        Column(modifier = Modifier.align(Alignment.CenterStart)) {
+                            Text("10:08", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Thin)
+                            Text("Fluent Live Tile", color = Color.White.copy(alpha = 0.78f), fontSize = 10.sp)
+                        }
+                        Icon(
+                            Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(14.dp)
+                                .align(Alignment.TopEnd),
+                        )
+                    }
+                    // Mini App tile
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(74.dp)
+                            .clip(RoundedCornerShape(previewRadius))
+                            .background(Color(0xFF008A8C).copy(alpha = previewAlpha))
+                            .border(0.9.dp, previewBorder, RoundedCornerShape(previewRadius)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Apps, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                    }
+                    // Mini Battery tile
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(74.dp)
+                            .clip(RoundedCornerShape(previewRadius))
+                            .background(Color(0xFF2B2D31).copy(alpha = previewAlpha))
+                            .border(0.9.dp, previewBorder, RoundedCornerShape(previewRadius))
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Rounded.BatteryChargingFull,
+                                contentDescription = null,
+                                tint = Color(0xFF7EE787),
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text("84%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Light)
+                        }
+                    }
+                }
+            }
+        }
+
         PreferenceGroup(heading = "Home Experience") {
             WinChairToggleRow(
                 title = "Enable Windows 10/11 Start screen",
@@ -350,15 +451,7 @@ fun WinChairPreferences(
                         Text("Default home app")
                     }
                     Button(
-                        onClick = {
-                            store.resetToDefaultTiles(emptyList())
-                            store.updateSettings { it.copy(enabled = true) }
-                            android.widget.Toast.makeText(
-                                context,
-                                "Start tiles reset — return Home to reload defaults",
-                                android.widget.Toast.LENGTH_SHORT,
-                            ).show()
-                        },
+                        onClick = { showResetConfirm = true },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
                     ) {
                         Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -368,6 +461,35 @@ fun WinChairPreferences(
                 }
             }
         }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text("Reset Start tiles?") },
+            text = { Text("Your pinned tiles and custom colors will be replaced with the default WinChair layout. Your installed apps and Lawnchair settings stay intact.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirm = false
+                        store.resetToDefaultTiles(emptyList())
+                        store.updateSettings { it.copy(enabled = true) }
+                        android.widget.Toast.makeText(
+                            context,
+                            "Start tiles reset — return Home to reload defaults",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                ) {
+                    Text("Reset", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 

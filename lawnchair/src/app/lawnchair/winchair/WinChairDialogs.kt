@@ -1,5 +1,7 @@
 package app.lawnchair.winchair
 
+import android.graphics.Bitmap
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,21 +14,26 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
@@ -63,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -79,6 +87,7 @@ fun WinChairAppContextSheet(
     isPinned: Boolean,
     accentColor: Color,
     cornerRadiusDp: Float,
+    useMonochrome: Boolean = true,
     onDismiss: () -> Unit,
     onPinToggle: () -> Unit,
     onCustomizeTile: () -> Unit,
@@ -103,18 +112,19 @@ fun WinChairAppContextSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 14.dp),
             ) {
+                val sheetBmp = if (useMonochrome && app.monoIconBitmap != null) app.monoIconBitmap else app.iconBitmap
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(46.dp)
                         .clip(RoundedCornerShape(cornerRadiusDp.dp))
                         .background(accentColor),
                     contentAlignment = Alignment.Center,
                 ) {
-                    app.iconBitmap?.let { bmp ->
+                    sheetBmp?.let { bmp ->
                         Image(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = app.label,
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(32.dp),
                         )
                     }
                 }
@@ -240,6 +250,8 @@ fun WinChairTileCustomizeDialog(
     tile: WinChairTile,
     defaultLabel: String,
     globalAccentColor: Color,
+    previewBitmap: Bitmap? = null,
+    cornerRadiusDp: Float = 6f,
     onDismiss: () -> Unit,
     onSave: (size: TileSize, customLabel: String?, accentColorArgb: Long?, showLiveContent: Boolean) -> Unit,
     onUnpin: () -> Unit,
@@ -248,6 +260,27 @@ fun WinChairTileCustomizeDialog(
     var customLabel by remember(tile.id) { mutableStateOf(tile.customLabel.orEmpty()) }
     var selectedAccent by remember(tile.id) { mutableStateOf(tile.accentColorArgb) }
     var showLiveContent by remember(tile.id) { mutableStateOf(tile.showLiveContent) }
+
+    val previewColor = selectedAccent?.let { Color(it.toInt()) } ?: globalAccentColor
+    val previewLabel = customLabel.trim().ifEmpty { defaultLabel }
+    val previewW by animateDpAsState(
+        targetValue = when (selectedSize) {
+            TileSize.SMALL -> 54.dp
+            TileSize.MEDIUM -> 94.dp
+            TileSize.WIDE -> 176.dp
+            TileSize.LARGE -> 160.dp
+        },
+        label = "previewW",
+    )
+    val previewH by animateDpAsState(
+        targetValue = when (selectedSize) {
+            TileSize.SMALL -> 54.dp
+            TileSize.MEDIUM -> 94.dp
+            TileSize.WIDE -> 88.dp
+            TileSize.LARGE -> 132.dp
+        },
+        label = "previewH",
+    )
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -259,7 +292,9 @@ fun WinChairTileCustomizeDialog(
                 .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
@@ -275,6 +310,79 @@ fun WinChairTileCustomizeDialog(
                     )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White.copy(alpha = 0.8f))
+                    }
+                }
+
+                // Live Fluent tile preview
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 96.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(previewW)
+                            .height(previewH)
+                            .clip(RoundedCornerShape(cornerRadiusDp.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        previewColor.copy(alpha = 0.94f),
+                                        previewColor.copy(alpha = 0.78f),
+                                    ),
+                                ),
+                            )
+                            .border(
+                                0.9.dp,
+                                Brush.linearGradient(
+                                    listOf(Color.White.copy(alpha = 0.35f), Color.White.copy(alpha = 0.08f)),
+                                ),
+                                RoundedCornerShape(cornerRadiusDp.dp),
+                            ),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(28.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.White.copy(alpha = 0.14f), Color.Transparent),
+                                    ),
+                                ),
+                        )
+                        if (previewBitmap != null) {
+                            Image(
+                                bitmap = previewBitmap.asImageBitmap(),
+                                contentDescription = previewLabel,
+                                modifier = Modifier
+                                    .size(if (selectedSize == TileSize.SMALL) 28.dp else 44.dp)
+                                    .align(Alignment.Center),
+                            )
+                        } else {
+                            Text(
+                                text = previewLabel.take(2).uppercase(),
+                                color = Color.White,
+                                fontSize = if (selectedSize == TileSize.SMALL) 14.sp else 22.sp,
+                                fontWeight = FontWeight.Light,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
+                        if (selectedSize != TileSize.SMALL) {
+                            Text(
+                                text = previewLabel,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
 
@@ -448,6 +556,7 @@ fun WinChairAppPickerDialog(
     apps: List<WinChairAppEntry>,
     pinnedKeys: Set<String>,
     accentColor: Color,
+    useMonochrome: Boolean = true,
     onDismiss: () -> Unit,
     onPick: (WinChairAppEntry) -> Unit,
 ) {
@@ -502,6 +611,7 @@ fun WinChairAppPickerDialog(
                 ) {
                     items(filtered, key = { it.componentKey }) { app ->
                         val isPinned = app.componentKey in pinnedKeys
+                        val pickerBmp = if (useMonochrome && app.monoIconBitmap != null) app.monoIconBitmap else app.iconBitmap
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -515,16 +625,16 @@ fun WinChairAppPickerDialog(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(accentColor.copy(alpha = 0.85f)),
+                                    .background(accentColor.copy(alpha = 0.88f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                app.iconBitmap?.let { bmp ->
+                                pickerBmp?.let { bmp ->
                                     Image(
                                         bitmap = bmp.asImageBitmap(),
                                         contentDescription = app.label,
-                                        modifier = Modifier.size(22.dp),
+                                        modifier = Modifier.size(24.dp),
                                     )
                                 }
                             }
@@ -614,9 +724,10 @@ fun WinChairAlphabetJumpOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xEB050608))
+            .background(Color(0xEE050608))
             .clickable(onClick = onDismiss)
-            .padding(horizontal = 24.dp, vertical = 56.dp),
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 24.dp, vertical = 18.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
