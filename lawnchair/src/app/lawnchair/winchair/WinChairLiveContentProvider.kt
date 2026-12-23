@@ -2,6 +2,7 @@ package app.lawnchair.winchair
 
 import android.Manifest
 import android.app.Notification
+import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
@@ -10,21 +11,27 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
+import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.service.notification.StatusBarNotification
 import android.text.format.DateFormat
 import android.util.Size
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import app.lawnchair.NotificationManager
+import com.android.launcher3.notification.NotificationListener
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -39,21 +46,29 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * Loads real on-device content for WinChair Live Tiles on Dispatchers.IO:
+ * Loads real on-device content for WinChair Live Tiles:
  * - Recent photos from MediaStore (READ_MEDIA_IMAGES / READ_MEDIA_VISUAL_USER_SELECTED)
  * - Starred/recent contacts & avatars from ContactsContract (READ_CONTACTS)
  * - Upcoming calendar events from CalendarContract (READ_CALENDAR)
- * - Live Now Playing media metadata/album art from active NotificationListener sessions
+ * - Real-time Now Playing & per-app media sessions via MediaSessionManager + NotificationListener fallback
+ * - Persistent last-played metadata cache + Play/Pause/Prev/Next transport controls
  * - Live Flashlight torch state via CameraManager.TorchCallback
  */
 class WinChairLiveContentProvider(
     private val context: Context,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val notificationManager = NotificationManager.INSTANCE.get(context)
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+    private val mediaSessionManager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val listenerComponent = ComponentName(context, NotificationListener::class.java)
+    private val mediaCachePrefs = context.applicationContext.getSharedPreferences(MEDIA_CACHE_PREFS, Context.MODE_PRIVATE)
 
     private val _snapshot = MutableStateFlow(
         LiveContentSnapshot(
@@ -64,14 +79,31 @@ class WinChairLiveContentProvider(
     )
     val snapshot: StateFlow<LiveContentSnapshot> = _snapshot.asStateFlow()
 
+    private val _hasNotificationAccess = MutableStateFlow(WinChairAppsRepository.isNotificationListenerEnabled(context))
+    val hasNotificationAccess: StateFlow<Boolean> = _hasNotificationAccess.asStateFlow()
+
     private val _media = MutableStateFlow<LiveMediaInfo?>(null)
     val media: StateFlow<LiveMediaInfo?> = _media.asStateFlow()
+
+    private val _mediaByPackage = MutableStateFlow<Map<String, LiveMediaInfo>>(emptyMap())
+    val mediaByPackage: StateFlow<Map<String, LiveMediaInfo>> = _mediaByPackage.asStateFlow()
 
     private val _torchEnabled = MutableStateFlow(false)
     val torchEnabled: StateFlow<Boolean> = _torchEnabled.asStateFlow()
 
     private var torchCameraId: String? = null
     private var lastRefreshMs = 0L
+    private var sessionsListenerRegistered = false
+
+    private val activeControllers = mutableMapOf<String, MediaController>()
+    private val controllerCallbacks = mutableMapOf<String, MediaController.Callback>()
+    private var sessionMediaMap = mutableMapOf<String, LiveMediaInfo>()
+    private var notifMediaMap = mutableMapOf<String, LiveMediaInfo>()
+    private val lastPlayedMap = mutableMapOf<String, LiveMediaInfo>()
+
+    private val activeSessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
+        syncActiveControllers(controllers ?: emptyList())
+    }
 
     private val torchCallback = object : CameraManager.TorchCallback() {
         override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
@@ -82,17 +114,24 @@ class WinChairLiveContentProvider(
     }
 
     fun start() {
+        loadLastPlayedCache()
+        publishMergedMedia()
+
         torchCameraId = findTorchCameraId()
         runCatching {
-            cameraManager?.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper()))
+            cameraManager?.registerTorchCallback(torchCallback, mainHandler)
         }
+
+        ensureMediaSessionListener()
 
         scope.launch {
             notificationManager.notifications.collectLatest { sbns ->
-                val info = withContext(Dispatchers.Default) {
-                    extractMediaInfo(context, sbns)
+                val map = withContext(Dispatchers.Default) {
+                    extractMediaByPackage(context, sbns)
                 }
-                _media.value = info
+                notifMediaMap = map.toMutableMap()
+                map.values.forEach { recordLastPlayed(it) }
+                publishMergedMedia()
             }
         }
 
@@ -101,11 +140,29 @@ class WinChairLiveContentProvider(
 
     fun stop() {
         runCatching { cameraManager?.unregisterTorchCallback(torchCallback) }
+        if (sessionsListenerRegistered) {
+            runCatching { mediaSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsListener) }
+            sessionsListenerRegistered = false
+        }
+        clearControllers()
         scope.cancel()
     }
 
     fun refreshAll(force: Boolean = false) {
         val now = System.currentTimeMillis()
+        val notifAccess = WinChairAppsRepository.isNotificationListenerEnabled(context)
+        _hasNotificationAccess.value = notifAccess
+        if (notifAccess) {
+            ensureMediaSessionListener()
+            runCatching { notificationManager.onNotificationFullRefresh() }
+        } else if (sessionsListenerRegistered) {
+            runCatching { mediaSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsListener) }
+            sessionsListenerRegistered = false
+            clearControllers()
+            sessionMediaMap.clear()
+            publishMergedMedia()
+        }
+
         if (!force && now - lastRefreshMs < 8_000L) return
         lastRefreshMs = now
 
@@ -128,6 +185,230 @@ class WinChairLiveContentProvider(
                 )
             }
             _snapshot.value = nextSnapshot
+        }
+    }
+
+    fun togglePlayPause(packageName: String? = null) {
+        val controller = findController(packageName)
+        if (controller != null) {
+            val state = controller.playbackState?.state
+            val handled = runCatching {
+                if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) {
+                    controller.transportControls.pause()
+                } else {
+                    controller.transportControls.play()
+                }
+            }.isSuccess
+            if (handled) return
+        }
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+    }
+
+    fun skipToNext(packageName: String? = null) {
+        val controller = findController(packageName)
+        if (controller != null && runCatching { controller.transportControls.skipToNext() }.isSuccess) {
+            return
+        }
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+    }
+
+    fun skipToPrevious(packageName: String? = null) {
+        val controller = findController(packageName)
+        if (controller != null && runCatching { controller.transportControls.skipToPrevious() }.isSuccess) {
+            return
+        }
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+    }
+
+    private fun findController(packageName: String?): MediaController? {
+        if (!packageName.isNullOrBlank()) {
+            activeControllers[packageName]?.let { return it }
+        }
+        val activePkg = _media.value?.packageName
+        if (!activePkg.isNullOrBlank()) {
+            activeControllers[activePkg]?.let { return it }
+        }
+        return activeControllers.values.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING
+        } ?: activeControllers.values.firstOrNull()
+    }
+
+    private fun dispatchMediaKey(keyCode: Int) {
+        val am = audioManager ?: return
+        val now = SystemClock.uptimeMillis()
+        runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+        }
+    }
+
+    private fun ensureMediaSessionListener() {
+        val msm = mediaSessionManager ?: return
+        if (!WinChairAppsRepository.isNotificationListenerEnabled(context)) return
+        if (!sessionsListenerRegistered) {
+            val registered = runCatching {
+                msm.addOnActiveSessionsChangedListener(activeSessionsListener, listenerComponent, mainHandler)
+            }.isSuccess
+            sessionsListenerRegistered = registered
+        }
+        val active = runCatching { msm.getActiveSessions(listenerComponent) }.getOrNull() ?: return
+        syncActiveControllers(active)
+    }
+
+    private fun syncActiveControllers(controllers: List<MediaController>) {
+        val nextPackages = controllers.map { it.packageName }.toSet()
+        // Unregister callbacks for destroyed/removed sessions
+        val toRemove = activeControllers.keys.filter { it !in nextPackages }
+        for (pkg in toRemove) {
+            val oldCtrl = activeControllers.remove(pkg)
+            val oldCb = controllerCallbacks.remove(pkg)
+            if (oldCtrl != null && oldCb != null) {
+                runCatching { oldCtrl.unregisterCallback(oldCb) }
+            }
+            sessionMediaMap.remove(pkg)
+        }
+
+        // Register callbacks & extract fresh metadata for active controllers
+        for (ctrl in controllers) {
+            val pkg = ctrl.packageName ?: continue
+            val existing = activeControllers[pkg]
+            if (existing?.sessionToken != ctrl.sessionToken) {
+                controllerCallbacks.remove(pkg)?.let { cb ->
+                    runCatching { existing?.unregisterCallback(cb) }
+                }
+                val callback = object : MediaController.Callback() {
+                    override fun onMetadataChanged(metadata: MediaMetadata?) {
+                        updateFromController(ctrl)
+                    }
+
+                    override fun onPlaybackStateChanged(state: PlaybackState?) {
+                        updateFromController(ctrl)
+                    }
+
+                    override fun onSessionDestroyed() {
+                        activeControllers.remove(pkg)
+                        controllerCallbacks.remove(pkg)
+                        sessionMediaMap.remove(pkg)
+                        publishMergedMedia()
+                    }
+                }
+                runCatching { ctrl.registerCallback(callback, mainHandler) }
+                activeControllers[pkg] = ctrl
+                controllerCallbacks[pkg] = callback
+            }
+            updateFromController(ctrl)
+        }
+        publishMergedMedia()
+    }
+
+    private fun updateFromController(controller: MediaController) {
+        val pkg = controller.packageName ?: return
+        val info = extractFromController(pkg, controller, fallbackArt = lastPlayedMap[pkg]?.albumArt)
+        if (info != null) {
+            sessionMediaMap[pkg] = info
+            recordLastPlayed(info)
+        } else {
+            sessionMediaMap.remove(pkg)
+        }
+        publishMergedMedia()
+    }
+
+    private fun clearControllers() {
+        for ((pkg, ctrl) in activeControllers) {
+            controllerCallbacks[pkg]?.let { cb ->
+                runCatching { ctrl.unregisterCallback(cb) }
+            }
+        }
+        activeControllers.clear()
+        controllerCallbacks.clear()
+    }
+
+    private fun recordLastPlayed(info: LiveMediaInfo) {
+        if (info.title.isBlank()) return
+        val cached = info.copy(
+            albumArt = info.albumArt ?: lastPlayedMap[info.packageName]?.albumArt,
+            isPlaying = false,
+            isLastPlayed = true,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        lastPlayedMap[info.packageName] = cached
+        if (lastPlayedMap.size > 8) {
+            val oldest = lastPlayedMap.entries.minByOrNull { it.value.updatedAtMs }?.key
+            if (oldest != null) lastPlayedMap.remove(oldest)
+        }
+        persistLastPlayedCache()
+    }
+
+    private fun publishMergedMedia() {
+        val merged = mutableMapOf<String, LiveMediaInfo>()
+        // Layer 1: last played (lowest priority)
+        for ((pkg, info) in lastPlayedMap) {
+            merged[pkg] = info
+        }
+        // Layer 2: notification fallback (preserves cached album art if notif omits it)
+        for ((pkg, info) in notifMediaMap) {
+            val art = info.albumArt ?: merged[pkg]?.albumArt
+            merged[pkg] = info.copy(albumArt = art, isLastPlayed = false)
+        }
+        // Layer 3: live MediaSessionManager controllers (highest priority)
+        for ((pkg, info) in sessionMediaMap) {
+            val art = info.albumArt ?: merged[pkg]?.albumArt
+            merged[pkg] = info.copy(albumArt = art, isLastPlayed = false)
+        }
+
+        _mediaByPackage.value = merged
+        _media.value = merged.values.sortedWith(
+            compareByDescending<LiveMediaInfo> { it.isPlaying }
+                .thenByDescending { !it.isLastPlayed }
+                .thenByDescending { it.updatedAtMs },
+        ).firstOrNull()
+    }
+
+    private fun loadLastPlayedCache() {
+        val raw = mediaCachePrefs.getString(KEY_LAST_PLAYED, null) ?: return
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val pkg = obj.optString("packageName")
+                val title = obj.optString("title")
+                if (pkg.isBlank() || title.isBlank()) continue
+                lastPlayedMap[pkg] = LiveMediaInfo(
+                    packageName = pkg,
+                    title = title,
+                    artist = obj.optString("artist").takeIf { it.isNotBlank() },
+                    album = obj.optString("album").takeIf { it.isNotBlank() },
+                    albumArt = null,
+                    isPlaying = false,
+                    positionMs = obj.optLong("positionMs", 0L),
+                    durationMs = obj.optLong("durationMs", 0L),
+                    updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                    isLastPlayed = true,
+                )
+            }
+        }
+    }
+
+    private fun persistLastPlayedCache() {
+        runCatching {
+            val arr = JSONArray()
+            lastPlayedMap.values
+                .sortedByDescending { it.updatedAtMs }
+                .take(6)
+                .forEach { info ->
+                    arr.put(
+                        JSONObject().apply {
+                            put("packageName", info.packageName)
+                            put("title", info.title)
+                            put("artist", info.artist ?: "")
+                            put("album", info.album ?: "")
+                            put("positionMs", info.positionMs)
+                            put("durationMs", info.durationMs)
+                            put("updatedAtMs", info.updatedAtMs)
+                        },
+                    )
+                }
+            mediaCachePrefs.edit { putString(KEY_LAST_PLAYED, arr.toString()) }
         }
     }
 
@@ -398,10 +679,65 @@ class WinChairLiveContentProvider(
             a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
                 a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
 
-        private fun extractMediaInfo(context: Context, sbns: List<StatusBarNotification>): LiveMediaInfo? {
-            if (sbns.isEmpty()) return null
+        private const val MEDIA_CACHE_PREFS = "winchair_media_cache"
+        private const val KEY_LAST_PLAYED = "last_played_json"
+
+        private fun extractFromController(
+            packageName: String,
+            controller: MediaController,
+            fallbackArt: Bitmap? = null,
+            fallbackTitle: String? = null,
+            fallbackArtist: String? = null,
+        ): LiveMediaInfo? = runCatching {
+            val meta = controller.metadata
+            val pb = controller.playbackState
+            val pbState = pb?.state
+            val isPlaying = pbState == PlaybackState.STATE_PLAYING || pbState == PlaybackState.STATE_BUFFERING
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                ?.trim()?.takeIf { it.isNotEmpty() }
+                ?: fallbackTitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return@runCatching null
+            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?: fallbackArtist
+            val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM)
+            val rawArt = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+                ?: fallbackArt
+            val art = rawArt?.let { scaleDownIfNeeded(it, 512) }
+            val durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
+            val positionMs = pb?.position?.coerceAtLeast(0L) ?: 0L
+            val actions = pb?.actions ?: 0L
+            val canSkipNext = actions == 0L || (actions and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
+            val canSkipPrev = actions == 0L || (actions and PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L
+
+            LiveMediaInfo(
+                packageName = packageName,
+                title = title,
+                artist = artist?.trim()?.takeIf { it.isNotEmpty() },
+                album = album?.trim()?.takeIf { it.isNotEmpty() },
+                albumArt = art,
+                isPlaying = isPlaying,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                updatedAtMs = System.currentTimeMillis(),
+                isLastPlayed = false,
+                canSkipNext = canSkipNext,
+                canSkipPrev = canSkipPrev,
+            )
+        }.getOrNull()
+
+        private fun extractMediaByPackage(
+            context: Context,
+            sbns: List<StatusBarNotification>,
+        ): Map<String, LiveMediaInfo> {
+            if (sbns.isEmpty()) return emptyMap()
+            val result = mutableMapOf<String, LiveMediaInfo>()
             val sorted = sbns.sortedByDescending { it.postTime }
             for (sbn in sorted) {
+                val pkg = sbn.packageName ?: continue
+                if (pkg in result) continue
                 val n = sbn.notification ?: continue
                 val extras = n.extras ?: continue
                 val token = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -414,43 +750,52 @@ class WinChairLiveContentProvider(
                 if (token != null) {
                     val info = runCatching {
                         val controller = MediaController(context, token)
-                        val meta = controller.metadata
-                        val pbState = controller.playbackState?.state
-                        val isPlaying = pbState == PlaybackState.STATE_PLAYING
-                        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
-                            ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-                        if (title.isNullOrBlank()) return@runCatching null
-                        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-                            ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-                        val art = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                            ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                            ?: extractNotificationIconBitmap(context, n)
-                        LiveMediaInfo(
-                            packageName = sbn.packageName,
-                            title = title.trim(),
-                            artist = artist?.trim()?.takeIf { it.isNotEmpty() },
-                            albumArt = art,
-                            isPlaying = isPlaying,
+                        extractFromController(
+                            packageName = pkg,
+                            controller = controller,
+                            fallbackArt = extractNotificationIconBitmap(context, n),
+                            fallbackTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+                            fallbackArtist = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
                         )
                     }.getOrNull()
-                    if (info != null) return info
-                } else if (n.category == Notification.CATEGORY_TRANSPORT) {
+                    if (info != null) {
+                        result[pkg] = info
+                        continue
+                    }
+                }
+
+                val template = extras.getString(Notification.EXTRA_TEMPLATE) ?: ""
+                val isMediaNotif = n.category == Notification.CATEGORY_TRANSPORT ||
+                    template.contains("MediaStyle", ignoreCase = true)
+                if (isMediaNotif) {
                     val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
                     if (!title.isNullOrEmpty()) {
                         val artist = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
-                        val art = extractNotificationIconBitmap(context, n)
-                        return LiveMediaInfo(
-                            packageName = sbn.packageName,
+                        val album = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
+                        val art = extractNotificationIconBitmap(context, n)?.let { scaleDownIfNeeded(it, 512) }
+                        result[pkg] = LiveMediaInfo(
+                            packageName = pkg,
                             title = title,
                             artist = artist?.takeIf { it.isNotEmpty() },
+                            album = album?.takeIf { it.isNotEmpty() },
                             albumArt = art,
                             isPlaying = true,
+                            updatedAtMs = sbn.postTime,
+                            isLastPlayed = false,
                         )
                     }
                 }
             }
-            return null
+            return result
+        }
+
+        private fun scaleDownIfNeeded(bitmap: Bitmap, maxPx: Int): Bitmap {
+            val maxDim = maxOf(bitmap.width, bitmap.height)
+            if (maxDim <= maxPx || bitmap.width <= 0 || bitmap.height <= 0) return bitmap
+            val scale = maxPx.toFloat() / maxDim.toFloat()
+            val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
+            val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
+            return runCatching { Bitmap.createScaledBitmap(bitmap, w, h, true) }.getOrDefault(bitmap)
         }
 
         private fun extractNotificationIconBitmap(context: Context, n: Notification): Bitmap? {

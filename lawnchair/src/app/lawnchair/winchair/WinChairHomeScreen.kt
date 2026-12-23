@@ -2,19 +2,28 @@ package app.lawnchair.winchair
 
 import android.appwidget.AppWidgetManager
 import android.content.Intent
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -86,11 +95,15 @@ import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -105,6 +118,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -133,6 +147,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -179,8 +194,11 @@ fun WinChairHomeScreen(
     val liveStatus by rememberDeviceLiveStatus(settings.liveRefreshIntervalSeconds)
     val liveSnapshot by liveContentProvider.snapshot.collectAsState()
     val liveMedia by liveContentProvider.media.collectAsState()
+    val mediaByPackage by liveContentProvider.mediaByPackage.collectAsState()
+    val hasNotificationAccess by liveContentProvider.hasNotificationAccess.collectAsState()
     val torchEnabled by liveContentProvider.torchEnabled.collectAsState()
     val scope = rememberCoroutineScope()
+    val hostContext = LocalContext.current
 
     LaunchedEffect(liveStatus.tickCount) {
         if (liveStatus.tickCount > 0L && liveStatus.tickCount % 6L == 0L) {
@@ -241,6 +259,8 @@ fun WinChairHomeScreen(
                     liveStatus = liveStatus,
                     liveSnapshot = liveSnapshot,
                     liveMedia = liveMedia,
+                    mediaByPackage = mediaByPackage,
+                    hasNotificationAccess = hasNotificationAccess,
                     torchEnabled = torchEnabled,
                     settings = settings,
                     globalAccent = globalAccent,
@@ -262,6 +282,12 @@ fun WinChairHomeScreen(
                     },
                     onToggleFlashlight = { liveContentProvider.toggleFlashlight() },
                     onRequestPermissions = onRequestPermissions,
+                    onEnableNotificationAccess = {
+                        WinChairAppsRepository.openNotificationListenerSettings(hostContext)
+                    },
+                    onMediaPlayPause = { pkg -> liveContentProvider.togglePlayPause(pkg) },
+                    onMediaNext = { pkg -> liveContentProvider.skipToNext(pkg) },
+                    onMediaPrev = { pkg -> liveContentProvider.skipToPrevious(pkg) },
                     onScrollingChange = { isStartScrolling = it },
                     onOpenAllApps = {
                         scope.launch { pagerState.animateScrollToPage(1) }
@@ -486,6 +512,8 @@ private fun StartLiveTilePage(
     liveStatus: DeviceLiveStatus,
     liveSnapshot: LiveContentSnapshot,
     liveMedia: LiveMediaInfo?,
+    mediaByPackage: Map<String, LiveMediaInfo>,
+    hasNotificationAccess: Boolean,
     torchEnabled: Boolean,
     settings: WinChairSettings,
     globalAccent: Color,
@@ -502,6 +530,10 @@ private fun StartLiveTilePage(
     onUnpinTile: (String) -> Unit,
     onToggleFlashlight: () -> Unit,
     onRequestPermissions: (Array<String>) -> Unit,
+    onEnableNotificationAccess: () -> Unit,
+    onMediaPlayPause: (String?) -> Unit,
+    onMediaNext: (String?) -> Unit,
+    onMediaPrev: (String?) -> Unit,
     onScrollingChange: (Boolean) -> Unit,
     onOpenAllApps: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -714,7 +746,11 @@ private fun StartLiveTilePage(
                                     liveStatus = liveStatus,
                                     liveSnapshot = liveSnapshot,
                                     liveMedia = liveMedia,
+                                    mediaByPackage = mediaByPackage,
+                                    hasNotificationAccess = hasNotificationAccess,
                                     torchEnabled = torchEnabled,
+                                    tileWidthDp = tileW,
+                                    tileHeightDp = tileH,
                                     settings = settings,
                                     globalAccent = globalAccent,
                                     editMode = editMode,
@@ -825,6 +861,11 @@ private fun StartLiveTilePage(
                                         if (!editMode) onEnterEditMode()
                                     },
                                     onRequestPermissions = onRequestPermissions,
+                                    onEnableNotificationAccess = onEnableNotificationAccess,
+                                    onMediaPlayPause = onMediaPlayPause,
+                                    onMediaNext = onMediaNext,
+                                    onMediaPrev = onMediaPrev,
+                                    onReplaceWidget = onAddWidgetClick,
                                     onUnpin = { onUnpinTile(tile.id) },
                                     onCycleSize = { onCycleTileSize(tile.id) },
                                     onCustomize = { onEditTile(tile) },
@@ -1080,16 +1121,22 @@ private enum class AutoLiveKind {
 private fun detectAutoLiveKind(
     tile: WinChairTile,
     appEntry: WinChairAppEntry?,
-    liveMediaPackage: String?,
+    mediaPackages: Set<String>,
 ): AutoLiveKind? {
     if (tile.kind != TileKind.APP) return null
     val pkg = (tile.packageName ?: "").lowercase()
     val label = (appEntry?.label ?: "").lowercase()
     val hay = "$pkg $label"
-    if (liveMediaPackage != null && pkg.isNotEmpty() && pkg == liveMediaPackage.lowercase()) {
+    if (pkg.isNotEmpty() && pkg in mediaPackages) {
         return AutoLiveKind.MEDIA
     }
+    val isMusicApp = pkg in KNOWN_MUSIC_PACKAGES ||
+        Regex("\\b(spotify|ymusic|ytmusic|poweramp|jiosaavn|saavn|gaana|wynk|soundcloud|tidal|deezer|bandcamp|musicolet|blackplayer|phonograph|auxio|namida|vimusic|innertune|simpmusic|rimusic|apple music|youtube music|amazon music)\\b")
+            .containsMatchIn(hay) ||
+        (Regex("\\b(music|audio|podcast|player)\\b").containsMatchIn(hay) &&
+            !Regex("\\b(video|recorder|voice|mx player|kmplayer)\\b").containsMatchIn(hay))
     return when {
+        isMusicApp -> AutoLiveKind.MEDIA
         pkg == "com.google.android.apps.photos" ||
             pkg == "com.nothing.gallery" ||
             Regex("\\b(photos|gallery|pictures)\\b").containsMatchIn(hay) -> AutoLiveKind.PHOTOS
@@ -1101,6 +1148,36 @@ private fun detectAutoLiveKind(
     }
 }
 
+private val KNOWN_MUSIC_PACKAGES = setOf(
+    "com.spotify.music",
+    "com.spotify.lite",
+    "com.kapp.youtube.final",
+    "com.kapp.youtube",
+    "com.google.android.apps.youtube.music",
+    "com.maxmpz.audioplayer",
+    "com.apple.android.music",
+    "com.jio.media.jiobeats",
+    "com.gaana",
+    "com.bsbportal.music",
+    "com.soundcloud.android",
+    "com.amazon.mp3",
+    "com.aspiro.tidal",
+    "deezer.android.app",
+    "org.videolan.vlc",
+    "code.name.monkey.retromusic",
+    "com.piyush.music",
+    "in.krosbits.musicolet",
+    "com.kodarkooperativet.blackplayerex",
+    "com.kodarkooperativet.blackplayerfree",
+    "com.kabouzeid.gramophone",
+    "org.oxycblt.auxio",
+    "com.msob7y.namida",
+    "it.vfsfitvnm.vimusic",
+    "com.zionhuang.music",
+    "com.maxrave.simpmusic",
+    "it.fast4x.rimusic",
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LiveTileCard(
@@ -1111,13 +1188,22 @@ private fun LiveTileCard(
     liveStatus: DeviceLiveStatus,
     liveSnapshot: LiveContentSnapshot,
     liveMedia: LiveMediaInfo?,
+    mediaByPackage: Map<String, LiveMediaInfo>,
+    hasNotificationAccess: Boolean,
     torchEnabled: Boolean,
+    tileWidthDp: Dp,
+    tileHeightDp: Dp,
     settings: WinChairSettings,
     globalAccent: Color,
     editMode: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onRequestPermissions: (Array<String>) -> Unit,
+    onEnableNotificationAccess: () -> Unit,
+    onMediaPlayPause: (String?) -> Unit,
+    onMediaNext: (String?) -> Unit,
+    onMediaPrev: (String?) -> Unit,
+    onReplaceWidget: () -> Unit,
     onUnpin: () -> Unit,
     onCycleSize: () -> Unit,
     onCustomize: () -> Unit,
@@ -1186,6 +1272,14 @@ private fun LiveTileCard(
             TileKind.APP -> tile.packageName?.substringAfterLast('.') ?: "App"
         }
 
+    val mediaPackagesLower = remember(mediaByPackage) {
+        mediaByPackage.keys.map { it.lowercase() }.toSet()
+    }
+    val mediaForApp = remember(tile.packageName, mediaByPackage) {
+        val pkg = tile.packageName ?: return@remember null
+        mediaByPackage[pkg] ?: mediaByPackage.entries.firstOrNull { it.key.equals(pkg, ignoreCase = true) }?.value
+    }
+
     val autoLiveKind = remember(
         tile.kind,
         tile.packageName,
@@ -1193,10 +1287,10 @@ private fun LiveTileCard(
         tile.size,
         appEntry?.label,
         settings.autoLiveContentForApps,
-        liveMedia?.packageName,
+        mediaPackagesLower,
     ) {
         if (settings.autoLiveContentForApps && tile.showLiveContent && tile.size != TileSize.SMALL) {
-            detectAutoLiveKind(tile, appEntry, liveMedia?.packageName)
+            detectAutoLiveKind(tile, appEntry, mediaPackagesLower)
         } else {
             null
         }
@@ -1207,7 +1301,7 @@ private fun LiveTileCard(
         (tile.kind == TileKind.MEDIA && liveMedia?.albumArt != null) ||
         (autoLiveKind == AutoLiveKind.PHOTOS && liveSnapshot.photos.isNotEmpty()) ||
         (autoLiveKind == AutoLiveKind.CONTACTS && liveSnapshot.contacts.isNotEmpty()) ||
-        (autoLiveKind == AutoLiveKind.MEDIA && liveMedia?.albumArt != null)
+        (autoLiveKind == AutoLiveKind.MEDIA && mediaForApp?.albumArt != null)
 
     val showNotifSnippet = tile.kind == TileKind.APP &&
         autoLiveKind == null &&
@@ -1293,6 +1387,12 @@ private fun LiveTileCard(
                 media = liveMedia,
                 size = tile.size,
                 label = displayLabel,
+                accentColor = baseColor,
+                hasNotificationAccess = hasNotificationAccess,
+                onPlayPause = { onMediaPlayPause(liveMedia?.packageName) },
+                onNext = { onMediaNext(liveMedia?.packageName) },
+                onPrev = { onMediaPrev(liveMedia?.packageName) },
+                onEnableAccess = onEnableNotificationAccess,
             )
 
             TileKind.STORAGE -> StorageLiveTileContent(
@@ -1312,6 +1412,10 @@ private fun LiveTileCard(
                     launcher = launcher,
                     appWidgetId = tile.appWidgetId,
                     label = displayLabel,
+                    tileWidthDp = tileWidthDp,
+                    tileHeightDp = tileHeightDp,
+                    cornerRadiusDp = settings.cornerRadiusDp,
+                    onReplaceWidget = onReplaceWidget,
                 )
                 if (editMode) {
                     Box(
@@ -1368,11 +1472,17 @@ private fun LiveTileCard(
                         )
                     }
 
-                    autoLiveKind == AutoLiveKind.MEDIA && liveMedia != null -> {
+                    autoLiveKind == AutoLiveKind.MEDIA && mediaForApp != null -> {
                         MediaLiveTileContent(
-                            media = liveMedia,
+                            media = mediaForApp,
                             size = tile.size,
                             label = displayLabel,
+                            accentColor = baseColor,
+                            hasNotificationAccess = hasNotificationAccess,
+                            onPlayPause = { onMediaPlayPause(mediaForApp.packageName) },
+                            onNext = { onMediaNext(mediaForApp.packageName) },
+                            onPrev = { onMediaPrev(mediaForApp.packageName) },
+                            onEnableAccess = onEnableNotificationAccess,
                         )
                     }
 
@@ -1454,6 +1564,14 @@ private fun LiveTileCard(
                                         .padding(7.dp),
                                     onClick = { onRequestPermissions(arrayOf(android.Manifest.permission.READ_CONTACTS)) },
                                 )
+                            } else if (!editMode && autoLiveKind == AutoLiveKind.MEDIA && !hasNotificationAccess) {
+                                InlineAllowLiveChip(
+                                    text = "Live",
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(7.dp),
+                                    onClick = onEnableNotificationAccess,
+                                )
                             }
                         }
                     }
@@ -1475,6 +1593,19 @@ private fun LiveTileCard(
                                 Color.Transparent,
                             ),
                         ),
+                    ),
+            )
+        }
+
+        // Crisp Fluent border overlay on top of widgets so opaque RemoteViews match WinChair corners
+        if (tile.kind == TileKind.WIDGET && (settings.fluentBorderHighlight || editMode)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(
+                        width = if (editMode) 1.5.dp else 0.85.dp,
+                        brush = borderBrush,
+                        shape = shape,
                     ),
             )
         }
@@ -2358,7 +2489,33 @@ private fun MediaLiveTileContent(
     media: LiveMediaInfo?,
     size: TileSize,
     label: String,
+    accentColor: Color,
+    hasNotificationAccess: Boolean,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onEnableAccess: () -> Unit,
 ) {
+    // Tick playback progress locally once per second ONLY while actively playing.
+    var nowMs by remember(media?.packageName, media?.title, media?.isPlaying, media?.updatedAtMs) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(media?.isPlaying, media?.durationMs, media?.title) {
+        if (media != null && media.isPlaying && media.durationMs > 0L) {
+            while (true) {
+                kotlinx.coroutines.delay(1_000L)
+                nowMs = System.currentTimeMillis()
+            }
+        }
+    }
+
+    val progressFraction = if (media != null && media.durationMs > 0L) {
+        val elapsed = if (media.isPlaying) (nowMs - media.updatedAtMs).coerceAtLeast(0L) else 0L
+        ((media.positionMs + elapsed).toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (media?.albumArt != null) {
             Image(
@@ -2367,14 +2524,17 @@ private fun MediaLiveTileContent(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .alpha(0.36f),
+                    .alpha(if (media.isLastPlayed) 0.34f else 0.56f),
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.25f), Color.Black.copy(alpha = 0.72f)),
+                            listOf(
+                                accentColor.copy(alpha = 0.24f),
+                                Color.Black.copy(alpha = 0.72f),
+                            ),
                         ),
                     ),
             )
@@ -2396,10 +2556,11 @@ private fun MediaLiveTileContent(
                 )
                 if (size != TileSize.SMALL) {
                     Text(
-                        text = "Nothing playing",
-                        color = Color.White.copy(alpha = 0.8f),
+                        text = if (hasNotificationAccess) "Nothing playing" else "Enable Notification Access",
+                        color = Color.White.copy(alpha = 0.82f),
                         fontSize = 11.sp,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -2412,76 +2573,328 @@ private fun MediaLiveTileContent(
                         .align(Alignment.BottomStart)
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                 )
-            }
-        } else if (size == TileSize.SMALL) {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
-                contentDescription = media.title,
-                tint = Color.White,
-                modifier = Modifier
-                    .size(26.dp)
-                    .align(Alignment.Center),
-            )
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (media.albumArt != null && size != TileSize.MEDIUM) {
-                    Image(
-                        bitmap = media.albumArt.asImageBitmap(),
-                        contentDescription = media.title,
-                        contentScale = ContentScale.Crop,
+                if (!hasNotificationAccess) {
+                    InlineAllowLiveChip(
+                        text = "Allow",
                         modifier = Modifier
-                            .size(if (size == TileSize.LARGE) 96.dp else 68.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(6.dp)),
+                            .align(Alignment.BottomEnd)
+                            .padding(7.dp),
+                        onClick = onEnableAccess,
                     )
                 }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+            }
+        } else if (size == TileSize.SMALL) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (media.isPlaying) {
+                    AnimatedEqualizerBars(color = Color.White, barHeightMax = 20.dp)
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = media.title,
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+        } else if (size == TileSize.MEDIUM) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
+                    if (media.albumArt != null) {
+                        Image(
+                            bitmap = media.albumArt.asImageBitmap(),
+                            contentDescription = media.title,
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (media.isPlaying) Color(0xFF7EE787) else Color.White.copy(alpha = 0.5f)),
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .border(0.7.dp, Color.White.copy(alpha = 0.30f), RoundedCornerShape(5.dp)),
                         )
-                        Text(
-                            text = if (media.isPlaying) "NOW PLAYING" else "PAUSED",
-                            color = Color.White.copy(alpha = 0.78f),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.6.sp,
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.size(24.dp),
                         )
                     }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (media.isPlaying) {
+                            AnimatedEqualizerBars(color = Color(0xFF7EE787), barHeightMax = 11.dp)
+                        } else {
+                            Text(
+                                text = if (media.isLastPlayed) "RECENT" else "PAUSED",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.5.sp,
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
                         text = media.title,
                         color = Color.White,
-                        fontSize = if (size == TileSize.LARGE) 19.sp else 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = if (size == TileSize.LARGE) 2 else 1,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     media.artist?.let { artist ->
                         Text(
                             text = artist,
                             color = Color.White.copy(alpha = 0.78f),
-                            fontSize = 12.sp,
+                            fontSize = 10.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = label,
+                        color = Color.White.copy(alpha = 0.70f),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        MediaControlButton(
+                            icon = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Previous",
+                            size = 24.dp,
+                            iconSize = 14.dp,
+                            onClick = onPrev,
+                        )
+                        MediaControlButton(
+                            icon = if (media.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (media.isPlaying) "Pause" else "Play",
+                            size = 24.dp,
+                            iconSize = 15.dp,
+                            filled = true,
+                            onClick = onPlayPause,
+                        )
+                        MediaControlButton(
+                            icon = Icons.Rounded.SkipNext,
+                            contentDescription = "Next",
+                            size = 24.dp,
+                            iconSize = 14.dp,
+                            onClick = onNext,
+                        )
+                    }
+                }
             }
+        } else {
+            // WIDE & LARGE rich player layout
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (media.albumArt != null) {
+                    Image(
+                        bitmap = media.albumArt.asImageBitmap(),
+                        contentDescription = media.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(if (size == TileSize.LARGE) 112.dp else 78.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.30f), RoundedCornerShape(7.dp)),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(if (size == TileSize.LARGE) 6.dp else 3.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (media.isPlaying) {
+                            AnimatedEqualizerBars(color = Color(0xFF7EE787), barHeightMax = 12.dp)
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.55f)),
+                            )
+                        }
+                        Text(
+                            text = when {
+                                media.isPlaying -> "NOW PLAYING · ${label.uppercase()}"
+                                media.isLastPlayed -> "LAST PLAYED · ${label.uppercase()}"
+                                else -> "PAUSED · ${label.uppercase()}"
+                            },
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = media.title,
+                        color = Color.White,
+                        fontSize = if (size == TileSize.LARGE) 20.sp else 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = if (size == TileSize.LARGE) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subtitleText = listOfNotNull(media.artist, media.album?.takeIf { size == TileSize.LARGE })
+                        .joinToString(" · ")
+                    if (subtitleText.isNotEmpty()) {
+                        Text(
+                            text = subtitleText,
+                            color = Color.White.copy(alpha = 0.80f),
+                            fontSize = if (size == TileSize.LARGE) 13.sp else 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MediaControlButton(
+                            icon = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Previous",
+                            size = if (size == TileSize.LARGE) 36.dp else 28.dp,
+                            iconSize = if (size == TileSize.LARGE) 20.dp else 16.dp,
+                            onClick = onPrev,
+                        )
+                        MediaControlButton(
+                            icon = if (media.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (media.isPlaying) "Pause" else "Play",
+                            size = if (size == TileSize.LARGE) 40.dp else 32.dp,
+                            iconSize = if (size == TileSize.LARGE) 22.dp else 18.dp,
+                            filled = true,
+                            onClick = onPlayPause,
+                        )
+                        MediaControlButton(
+                            icon = Icons.Rounded.SkipNext,
+                            contentDescription = "Next",
+                            size = if (size == TileSize.LARGE) 36.dp else 28.dp,
+                            iconSize = if (size == TileSize.LARGE) 20.dp else 16.dp,
+                            onClick = onNext,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Sleek live playback progress bar along bottom edge
+        if (media != null && size != TileSize.SMALL && media.durationMs > 0L) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(Color.White.copy(alpha = 0.16f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progressFraction)
+                        .fillMaxHeight()
+                        .background(if (media.isPlaying) Color(0xFF7EE787) else Color.White.copy(alpha = 0.72f)),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaControlButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    size: Dp,
+    iconSize: Dp,
+    filled: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (filled) Color.White.copy(alpha = 0.90f) else Color.Black.copy(alpha = 0.34f))
+            .border(
+                width = 0.7.dp,
+                color = if (filled) Color.White else Color.White.copy(alpha = 0.28f),
+                shape = CircleShape,
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (filled) Color(0xFF101216) else Color.White,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+@Composable
+private fun AnimatedEqualizerBars(
+    color: Color,
+    barHeightMax: Dp,
+) {
+    val transition = rememberInfiniteTransition(label = "eqBars")
+    val h1 by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+        label = "eq1",
+    )
+    val h2 by transition.animateFloat(
+        initialValue = 0.95f,
+        targetValue = 0.30f,
+        animationSpec = infiniteRepeatable(tween(530), RepeatMode.Reverse),
+        label = "eq2",
+    )
+    val h3 by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.92f,
+        animationSpec = infiniteRepeatable(tween(370), RepeatMode.Reverse),
+        label = "eq3",
+    )
+    Row(
+        modifier = Modifier.height(barHeightMax),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        listOf(h1, h2, h3).forEach { frac ->
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .fillMaxHeight(frac)
+                    .clip(CircleShape)
+                    .background(color),
+            )
         }
     }
 }
@@ -2599,13 +3012,159 @@ private fun FlashlightLiveTileContent(
     }
 }
 
+private class RoundedClipFrameLayout(
+    context: android.content.Context,
+    initialRadiusPx: Float,
+) : FrameLayout(context) {
+    var cornerRadiusPx: Float = initialRadiusPx
+        set(value) {
+            if (field != value) {
+                field = value
+                clipPathDirty = true
+                invalidateOutline()
+                invalidate()
+            }
+        }
+
+    private val clipPath = android.graphics.Path()
+    private val clipRect = android.graphics.RectF()
+    private var clipPathDirty = true
+
+    init {
+        clipChildren = true
+        clipToPadding = true
+        clipToOutline = true
+        outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
+                if (view.width <= 0 || view.height <= 0) {
+                    outline.setEmpty()
+                } else if (cornerRadiusPx <= 0.5f) {
+                    outline.setRect(0, 0, view.width, view.height)
+                } else {
+                    outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
+                }
+            }
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        clipPathDirty = true
+    }
+
+    override fun dispatchDraw(canvas: android.graphics.Canvas) {
+        if (width > 0 && height > 0) {
+            if (clipPathDirty) {
+                clipRect.set(0f, 0f, width.toFloat(), height.toFloat())
+                clipPath.reset()
+                if (cornerRadiusPx > 0.5f) {
+                    clipPath.addRoundRect(clipRect, cornerRadiusPx, cornerRadiusPx, android.graphics.Path.Direction.CW)
+                } else {
+                    clipPath.addRect(clipRect, android.graphics.Path.Direction.CW)
+                }
+                clipPathDirty = false
+            }
+            val saveCount = canvas.save()
+            canvas.clipPath(clipPath)
+            super.dispatchDraw(canvas)
+            canvas.restoreToCount(saveCount)
+        } else {
+            super.dispatchDraw(canvas)
+        }
+    }
+}
+
+private fun applyWinChairWidgetStyle(
+    hostView: android.appwidget.AppWidgetHostView,
+    cornerRadiusPx: Float,
+    tileWidthDp: Int,
+    tileHeightDp: Int,
+) {
+    // Strip Android's default 8dp–16dp widget margins so widgets sit flush in WinChair tiles.
+    hostView.setPadding(0, 0, 0, 0)
+    hostView.clipToOutline = true
+    hostView.outlineProvider = object : android.view.ViewOutlineProvider() {
+        override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
+            if (view.width <= 0 || view.height <= 0) {
+                outline.setEmpty()
+            } else if (cornerRadiusPx <= 0.5f) {
+                outline.setRect(0, 0, view.width, view.height)
+            } else {
+                outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
+            }
+        }
+    }
+    hostView.invalidateOutline()
+
+    // Harmonize root/background drawables so large Material You pill corners (e.g. 28dp) match WinChair.
+    runCatching {
+        val bgView = com.android.launcher3.widget.RoundedCornerEnforcement.findBackground(hostView)
+        if (bgView != null && bgView !== hostView) {
+            updateBackgroundCornerRadius(bgView.background, cornerRadiusPx)
+        }
+        if (hostView.childCount > 0) {
+            val root = hostView.getChildAt(0)
+            root.setPadding(0, 0, 0, 0)
+            updateBackgroundCornerRadius(root.background, cornerRadiusPx)
+            root.clipToOutline = true
+            root.outlineProvider = hostView.outlineProvider
+            root.invalidateOutline()
+        }
+    }
+
+    // Tell the widget provider its real dp dimensions so responsive widgets reflow properly.
+    if (tileWidthDp > 0 && tileHeightDp > 0) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                hostView.updateAppWidgetSize(
+                    android.os.Bundle(),
+                    listOf(android.util.SizeF(tileWidthDp.toFloat(), tileHeightDp.toFloat())),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                hostView.updateAppWidgetSize(null, tileWidthDp, tileHeightDp, tileWidthDp, tileHeightDp)
+            }
+        }
+    }
+}
+
+private fun updateBackgroundCornerRadius(
+    drawable: android.graphics.drawable.Drawable?,
+    radiusPx: Float,
+) {
+    when (drawable) {
+        is android.graphics.drawable.GradientDrawable -> {
+            runCatching { drawable.mutate() }
+            drawable.cornerRadius = radiusPx
+        }
+        is android.graphics.drawable.LayerDrawable -> {
+            runCatching { drawable.mutate() }
+            for (i in 0 until drawable.numberOfLayers) {
+                updateBackgroundCornerRadius(drawable.getDrawable(i), radiusPx)
+            }
+        }
+        is android.graphics.drawable.InsetDrawable -> {
+            updateBackgroundCornerRadius(drawable.drawable, radiusPx)
+        }
+    }
+}
+
 @Composable
 private fun WidgetTileContent(
     launcher: Launcher,
     appWidgetId: Int,
     label: String,
+    tileWidthDp: Dp,
+    tileHeightDp: Dp,
+    cornerRadiusDp: Float,
+    onReplaceWidget: () -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val cornerRadiusPx = with(density) { cornerRadiusDp.dp.toPx() }
+    val widthDpInt = tileWidthDp.value.roundToInt().coerceAtLeast(1)
+    val heightDpInt = tileHeightDp.value.roundToInt().coerceAtLeast(1)
+
     val providerInfo = remember(appWidgetId) {
         if (appWidgetId <= 0) {
             null
@@ -2622,16 +3181,31 @@ private fun WidgetTileContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .clickable(onClick = onReplaceWidget)
                 .padding(12.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Rounded.Widgets, contentDescription = null, tint = Color.White.copy(alpha = 0.6f))
-                Spacer(modifier = Modifier.height(4.dp))
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Widgets,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.65f),
+                    modifier = Modifier.size(24.dp),
+                )
                 Text(
                     text = "Widget unavailable ($label)",
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = Color.White.copy(alpha = 0.78f),
                     fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "Tap to pick again",
+                    color = Color.White.copy(alpha = 0.52f),
+                    fontSize = 10.sp,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -2641,7 +3215,7 @@ private fun WidgetTileContent(
 
     AndroidView(
         factory = { ctx ->
-            val container = FrameLayout(ctx).apply {
+            val container = RoundedClipFrameLayout(ctx, cornerRadiusPx).apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2654,8 +3228,21 @@ private fun WidgetTileContent(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                 )
                 container.addView(hostView)
+                applyWinChairWidgetStyle(hostView, cornerRadiusPx, widthDpInt, heightDpInt)
+                hostView.post {
+                    applyWinChairWidgetStyle(hostView, cornerRadiusPx, widthDpInt, heightDpInt)
+                }
             }
             container
+        },
+        update = { container ->
+            container.cornerRadiusPx = cornerRadiusPx
+            if (container.childCount > 0) {
+                val hostView = container.getChildAt(0) as? android.appwidget.AppWidgetHostView
+                if (hostView != null) {
+                    applyWinChairWidgetStyle(hostView, cornerRadiusPx, widthDpInt, heightDpInt)
+                }
+            }
         },
         modifier = Modifier.fillMaxSize(),
     )
@@ -3117,25 +3704,37 @@ private fun AppListPage(
                     }
                 }
 
-                // Slim right-edge A–Z quick-jump & thumb-scrub rail
+                // Slim right-edge A–Z quick-jump & thumb-scrub rail with crisp hardware haptics
                 val railLetters = remember { listOf("#") + ('A'..'Z').map { it.toString() } }
-                val railHaptic = LocalHapticFeedback.current
+                val railView = LocalView.current
+                val railContext = LocalContext.current
                 val currentIndices by rememberUpdatedState(sectionIndices)
                 val currentOffset by rememberUpdatedState(offsetForHeaderAndRecents)
                 var railHeightPx by remember { mutableFloatStateOf(1f) }
                 var scrubbingLetter by remember { mutableStateOf<String?>(null) }
+                var lastHapticMs by remember { mutableLongStateOf(0L) }
 
-                fun jumpToLetterAtY(yPx: Float) {
+                fun triggerRailTick(strong: Boolean) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastHapticMs < 24L) return
+                    lastHapticMs = now
+                    performWinChairHapticTick(railView, railContext, strong = strong)
+                }
+
+                fun jumpToLetterAtY(yPx: Float, isTap: Boolean = false) {
                     val fraction = (yPx / railHeightPx.coerceAtLeast(1f)).coerceIn(0f, 0.999f)
                     val index = (fraction * railLetters.size).toInt().coerceIn(0, railLetters.lastIndex)
                     val letter = railLetters[index]
-                    if (letter != scrubbingLetter) {
+                    if (letter != scrubbingLetter || isTap) {
                         scrubbingLetter = letter
-                        currentIndices[letter]?.let { idx ->
-                            railHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val idx = currentIndices[letter]
+                        if (idx != null) {
+                            triggerRailTick(strong = true)
                             scope.launch {
                                 listState.scrollToItem(idx + currentOffset)
                             }
+                        } else {
+                            triggerRailTick(strong = false)
                         }
                     }
                 }
@@ -3145,11 +3744,11 @@ private fun AppListPage(
                         modifier = Modifier
                             .fillMaxHeight()
                             .padding(end = 4.dp, top = 8.dp, bottom = 12.dp)
-                            .width(22.dp)
+                            .width(26.dp)
                             .onSizeChanged { railHeightPx = it.height.toFloat() }
                             .pointerInput(Unit) {
                                 detectTapGestures { offset ->
-                                    jumpToLetterAtY(offset.y)
+                                    jumpToLetterAtY(offset.y, isTap = true)
                                     scrubbingLetter = null
                                 }
                             }
@@ -3157,7 +3756,7 @@ private fun AppListPage(
                                 detectVerticalDragGestures(
                                     onDragStart = { offset ->
                                         keyboard?.hide()
-                                        jumpToLetterAtY(offset.y)
+                                        jumpToLetterAtY(offset.y, isTap = true)
                                     },
                                     onDragEnd = { scrubbingLetter = null },
                                     onDragCancel = { scrubbingLetter = null },
@@ -3187,7 +3786,7 @@ private fun AppListPage(
                         }
                     }
 
-                    // Floating Fluent letter preview badge while scrubbing
+                    // Opaque floating Fluent letter preview badge while scrubbing
                     scrubbingLetter?.let { letter ->
                         if (letter in availableSections) {
                             Box(
@@ -3196,8 +3795,8 @@ private fun AppListPage(
                                     .offset(x = (-68).dp)
                                     .size(56.dp)
                                     .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
-                                    .background(globalAccent.copy(alpha = 0.94f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(settings.cornerRadiusDp.dp)),
+                                    .background(globalAccent.copy(alpha = 1f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(settings.cornerRadiusDp.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -3218,11 +3817,14 @@ private fun AppListPage(
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
+            val jumpView = LocalView.current
+            val jumpContext = LocalContext.current
             WinChairAlphabetJumpOverlay(
                 availableSections = availableSections,
                 accentColor = globalAccent,
                 cornerRadiusDp = settings.cornerRadiusDp,
                 onSelectSection = { letter ->
+                    performWinChairHapticTick(jumpView, jumpContext, strong = true)
                     onShowAlphabetJumpChange(false)
                     sectionIndices[letter]?.let { idx ->
                         scope.launch {
@@ -3232,6 +3834,50 @@ private fun AppListPage(
                 },
                 onDismiss = { onShowAlphabetJumpChange(false) },
             )
+        }
+    }
+}
+
+private fun performWinChairHapticTick(
+    view: android.view.View,
+    context: android.content.Context,
+    strong: Boolean,
+) {
+    val constant = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && strong -> HapticFeedbackConstants.SEGMENT_TICK
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
+        strong -> HapticFeedbackConstants.CLOCK_TICK
+        else -> HapticFeedbackConstants.KEYBOARD_TAP
+    }
+    val handled = runCatching {
+        view.performHapticFeedback(
+            constant,
+            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING,
+        )
+    }.getOrDefault(false)
+
+    if (!handled) {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)
+                    ?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(android.content.Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator != null && vibrator.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val effectId = if (strong) VibrationEffect.EFFECT_TICK else VibrationEffect.EFFECT_CLICK
+                    vibrator.vibrate(VibrationEffect.createPredefined(effectId))
+                } else {
+                    vibrator.vibrate(
+                        VibrationEffect.createOneShot(
+                            if (strong) 12L else 7L,
+                            if (strong) 135 else 75,
+                        ),
+                    )
+                }
+            }
         }
     }
 }

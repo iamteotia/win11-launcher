@@ -716,7 +716,7 @@ fun WinChairBuiltInTileDialog(
             BuiltInTileOption(
                 kind = TileKind.MEDIA,
                 title = "Now Playing",
-                subtitle = "Wide 4×2 · album art, track & artist",
+                subtitle = "Wide 4×2 · Spotify, YMusic, Poweramp & live controls",
                 icon = Icons.Rounded.MusicNote,
                 tint = Color(0xFF60A917),
             ),

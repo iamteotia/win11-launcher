@@ -166,8 +166,15 @@ data class LiveMediaInfo(
     val packageName: String,
     val title: String,
     val artist: String?,
-    val albumArt: Bitmap?,
-    val isPlaying: Boolean,
+    val album: String? = null,
+    val albumArt: Bitmap? = null,
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val isLastPlayed: Boolean = false,
+    val canSkipNext: Boolean = true,
+    val canSkipPrev: Boolean = true,
 )
 
 data class LiveContentSnapshot(

@@ -54,6 +54,7 @@ class WinChairHostController(
     private var pendingWidgetId: Int = -1
     private var pendingWidgetLabel: String? = null
     private var pendingWidgetProvider: String? = null
+    private var pendingWidgetSize: TileSize = TileSize.WIDE
     private var currentPagerPage: Int = 0
     private var requestScrollHome: (() -> Unit)? = null
 
@@ -258,6 +259,11 @@ class WinChairHostController(
                 pendingWidgetId = widgetId
                 pendingWidgetProvider = info?.provider?.flattenToShortString()
                 pendingWidgetLabel = runCatching { info?.loadLabel(launcher.packageManager) }.getOrNull()
+                pendingWidgetSize = if (info != null && info.minWidth > info.minHeight * 1.35f) {
+                    TileSize.WIDE
+                } else {
+                    TileSize.MEDIUM
+                }
                 if (info?.configure != null) {
                     val configureIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
                         component = info.configure
@@ -307,12 +313,13 @@ class WinChairHostController(
                 appWidgetId = id,
                 providerName = pendingWidgetProvider,
                 label = pendingWidgetLabel ?: "Widget",
-                size = TileSize.WIDE,
+                size = pendingWidgetSize,
             )
         }
         pendingWidgetId = -1
         pendingWidgetLabel = null
         pendingWidgetProvider = null
+        pendingWidgetSize = TileSize.WIDE
     }
 
     private fun cleanupPendingWidget() {

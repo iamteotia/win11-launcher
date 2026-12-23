@@ -331,6 +331,25 @@ public class DatabaseHelper extends NoLocaleSQLiteHelper implements
             final IntSet validWidgets = IntSet.wrap(LauncherDbUtils.queryIntArray(false, db,
                     Favorites.TABLE_NAME, Favorites.APPWIDGET_ID,
                     "itemType=" + Favorites.ITEM_TYPE_APPWIDGET, null, null));
+            // Preserve widgets owned by the WinChair Live Tile Start grid (stored in winchair_prefs).
+            try {
+                String tilesJson = mContext
+                        .getSharedPreferences("winchair_prefs", Context.MODE_PRIVATE)
+                        .getString("tiles_json", null);
+                if (!TextUtils.isEmpty(tilesJson)) {
+                    java.util.regex.Matcher matcher = java.util.regex.Pattern
+                            .compile("\"appWidgetId\"\\s*:\\s*(\\d+)")
+                            .matcher(tilesJson);
+                    while (matcher.find()) {
+                        int winChairId = Integer.parseInt(matcher.group(1));
+                        if (winChairId > 0) {
+                            validWidgets.add(winChairId);
+                        }
+                    }
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Unable to read WinChair widget IDs", e);
+            }
             boolean isAnyWidgetRemoved = false;
             for (int widgetId : allWidgets) {
                 if (!validWidgets.contains(widgetId)) {

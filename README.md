@@ -39,16 +39,16 @@
 - **Accent color picker**: curated Metro/Fluent presets (including **Nothing Red**), **Wallpaper-derived** accent colors, or **System** Material You colors.
 - **Live Tile states**:
   - **8 Built-in Live Tiles**: **Clock & Date** (live time, date & next alarm), **Photos** (cycles recent gallery photos), **People / Contacts** (animated photo/initials mosaic), **Calendar & Agenda** (today's date + upcoming events), **Now Playing** (album art, track & artist from active media sessions), **Device Status** (dual Battery & RAM gauges, charging state, temperature, refresh rate, and free storage), **Storage** (used/free space gauge), and **Flashlight** (live one-tap torch toggle).
-  - **Auto-animated pinned app tiles**: existing pinned Photos/Gallery, Calendar, Contacts, and active Music tiles automatically display live content (toggleable in **WinChair Settings**).
+  - **Auto-animated pinned app tiles**: existing pinned **Photos/Gallery**, **Calendar**, **Contacts**, and music players (**Spotify**, **YMusic**, **YouTube Music**, **Poweramp**, **Apple Music**, **JioSaavn**, **SoundCloud**, etc.) automatically display live content—including album art, animated equalizer bars, playback progress, last-played persistence, and interactive **Prev / Play-Pause / Next** controls via `MediaSessionManager`.
   - **Notification badge counts & live snippets** via Lawnchair's `NotificationListenerService` bridge (gracefully falls back when permission is not granted).
   - **Battery-friendly refresh**: lifecycle-aware ticker pauses automatically when the launcher is not resumed; zero polling wakelocks.
-- **Embedded Android widgets**: host standard Android `AppWidgetHostView` widgets inside Fluent tile containers.
+- **Embedded Android widgets**: host standard Android `AppWidgetHostView` widgets inside Fluent tile containers with dynamic corner-radius clipping, normalized drawable corners, zero dead margins, responsive dp sizing, and ghost-widget protection across restarts.
 
 ### All-Apps List (`AppList`)
 - Swipe horizontally between **Start** and **AppList** (or tap **All apps →**).
 - Instant search bar (press Enter/Go to launch the top match, with clean empty-search state).
 - **Recently used & installed** horizontal strip.
-- Alphabetized sections with accented square/rounded Metro headers, full-screen **A–Z Jump Index overlay**, and a **thumb-scrubbable right-edge A–Z rail** with haptic ticks and floating letter preview tile.
+- Alphabetized sections with accented square/rounded Metro headers, full-screen **A–Z Jump Index overlay**, and a **thumb-scrubbable right-edge A–Z rail** with crisp hardware haptic ticks (`SEGMENT_TICK` / `CLOCK_TICK` + `VibrationEffect` fallback) and an opaque floating letter preview tile.
 - **Hidden apps toggle** synced directly with Lawnchair's Hidden Apps preference.
 - Long-press context menu: **Pin/Unpin to Start**, **Customize Tile**, **App Info**, **Hide/Unhide**, **Uninstall**, and **WinChair Settings**.
 
