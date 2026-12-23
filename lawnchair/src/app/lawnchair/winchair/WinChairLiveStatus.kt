@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
+import android.os.StatFs
 import android.text.format.DateFormat
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
@@ -31,7 +33,7 @@ import kotlinx.coroutines.delay
 
 /**
  * Battery-friendly live status provider that only ticks while the launcher is RESUMED.
- * Uses sticky ACTION_BATTERY_CHANGED broadcasts plus lightweight RAM and display Hz reads.
+ * Uses sticky ACTION_BATTERY_CHANGED broadcasts plus lightweight RAM, Storage, Alarm, and display Hz reads.
  */
 @Composable
 fun rememberDeviceLiveStatus(refreshIntervalSeconds: Int): State<DeviceLiveStatus> {
@@ -72,9 +74,9 @@ fun rememberDeviceLiveStatus(refreshIntervalSeconds: Int): State<DeviceLiveStatu
             val delayMs = if (refreshIntervalSeconds <= 0) {
                 60_000L
             } else {
-                (refreshIntervalSeconds.coerceIn(10, 300) * 1000L)
+                (refreshIntervalSeconds.coerceIn(4, 300) * 1000L)
             }
-            val stepMs = minOf(delayMs, 15_000L)
+            val stepMs = minOf(delayMs, 10_000L)
             var elapsedMs = 0L
             while (true) {
                 delay(stepMs)
@@ -105,6 +107,8 @@ private fun formatCurrentStatus(
     val timeText = SimpleDateFormat(timePattern, locale).format(now)
     val amPmText = if (is24Hour) "" else SimpleDateFormat("a", locale).format(now)
     val dayOfWeek = SimpleDateFormat("EEEE", locale).format(now)
+    val dayShort = SimpleDateFormat("EEE", locale).format(now).uppercase(locale)
+    val dayNumber = SimpleDateFormat("d", locale).format(now)
     val dateText = SimpleDateFormat("MMM d", locale).format(now)
 
     var ramPct = -1
@@ -121,6 +125,21 @@ private fun formatCurrentStatus(
                 val totalGb = info.totalMem / (1024.0 * 1024.0 * 1024.0)
                 ramSummary = "${"%.1f".format(usedGb)}/${"%.0f".format(totalGb)} GB"
             }
+        }
+    }
+
+    var storagePct = -1
+    var storageSummary = ""
+    runCatching {
+        val stat = StatFs(Environment.getDataDirectory().path)
+        val total = stat.totalBytes
+        val avail = stat.availableBytes
+        if (total > 0L) {
+            val used = (total - avail).coerceAtLeast(0L)
+            storagePct = ((used * 100f) / total).roundToInt().coerceIn(0, 100)
+            val freeGb = avail / (1024.0 * 1024.0 * 1024.0)
+            val totalGb = total / (1024.0 * 1024.0 * 1024.0)
+            storageSummary = "${"%.0f".format(freeGb)} GB free of ${"%.0f".format(totalGb)} GB"
         }
     }
 
@@ -149,12 +168,16 @@ private fun formatCurrentStatus(
         timeText = timeText,
         amPmText = amPmText,
         dayOfWeek = dayOfWeek,
+        dayShort = dayShort,
+        dayNumber = dayNumber,
         dateText = dateText,
         batteryPercent = batteryPercent,
         isCharging = isCharging,
         batteryTempC = batteryTempC,
         ramUsedPercent = ramPct,
         ramSummary = ramSummary,
+        storageUsedPercent = storagePct,
+        storageSummary = storageSummary,
         refreshRateHz = refreshHz,
         nextAlarmText = nextAlarmText,
         tickCount = tickCount,

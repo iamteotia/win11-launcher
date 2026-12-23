@@ -3,14 +3,20 @@ package app.lawnchair.winchair
 import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.ContactsContract
+import android.provider.MediaStore
+import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -73,13 +79,19 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Widgets
@@ -115,6 +127,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -145,6 +158,7 @@ fun WinChairHomeScreen(
     launcher: Launcher,
     store: WinChairStore,
     repository: WinChairAppsRepository,
+    liveContentProvider: WinChairLiveContentProvider,
     pagerState: PagerState,
     editMode: Boolean,
     onEditModeChange: (Boolean) -> Unit,
@@ -152,18 +166,27 @@ fun WinChairHomeScreen(
     onShowAlphabetJumpChange: (Boolean) -> Unit,
     onPickWidget: () -> Unit,
     onRemoveWidgetId: (Int) -> Unit,
+    onRequestPermissions: (Array<String>) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWinChairSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     val settings by store.settings.collectAsState()
     val tiles by store.tiles.collectAsState()
     val recentLaunches by store.recentLaunches.collectAsState()
     val apps by repository.apps.collectAsState()
     val notifications by repository.notifications.collectAsState()
     val liveStatus by rememberDeviceLiveStatus(settings.liveRefreshIntervalSeconds)
+    val liveSnapshot by liveContentProvider.snapshot.collectAsState()
+    val liveMedia by liveContentProvider.media.collectAsState()
+    val torchEnabled by liveContentProvider.torchEnabled.collectAsState()
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(liveStatus.tickCount) {
+        if (liveStatus.tickCount > 0L && liveStatus.tickCount % 6L == 0L) {
+            liveContentProvider.refreshAll()
+        }
+    }
 
     val globalAccent = rememberResolvedAccentColor(settings)
 
@@ -172,6 +195,7 @@ fun WinChairHomeScreen(
     var showAppPicker by remember { mutableStateOf(false) }
     var showBuiltInPicker by remember { mutableStateOf(false) }
     var focusSearchTrigger by remember { mutableStateOf(0) }
+    var isStartScrolling by remember { mutableStateOf(false) }
 
     val appsByKey = remember(apps) { apps.associateBy { it.componentKey } }
     val pinnedKeys = remember(tiles) {
@@ -215,6 +239,9 @@ fun WinChairHomeScreen(
                     appsByKey = appsByKey,
                     notifications = notifications,
                     liveStatus = liveStatus,
+                    liveSnapshot = liveSnapshot,
+                    liveMedia = liveMedia,
+                    torchEnabled = torchEnabled,
                     settings = settings,
                     globalAccent = globalAccent,
                     editMode = editMode,
@@ -233,6 +260,9 @@ fun WinChairHomeScreen(
                             onRemoveWidgetId(removed.appWidgetId)
                         }
                     },
+                    onToggleFlashlight = { liveContentProvider.toggleFlashlight() },
+                    onRequestPermissions = onRequestPermissions,
+                    onScrollingChange = { isStartScrolling = it },
                     onOpenAllApps = {
                         scope.launch { pagerState.animateScrollToPage(1) }
                     },
@@ -272,40 +302,46 @@ fun WinChairHomeScreen(
             }
         }
 
-        // Subtle bottom vignette + frosted pill indicator so dots never clash with colored tiles
+        // Subtle bottom vignette + slim frosted pill indicator (fades slightly while scrolling)
         if (!editMode && pagerState.currentPage == 0) {
+            val pillAlpha by animateFloatAsState(
+                targetValue = if (isStartScrolling) 0.32f else 1f,
+                animationSpec = tween(durationMillis = 220),
+                label = "pagerPillAlpha",
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .graphicsLayer { alpha = pillAlpha }
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.58f),
+                                Color.Black.copy(alpha = 0.42f),
                             ),
                         ),
                     )
-                    .padding(top = 18.dp, bottom = safeBottomPadding + 8.dp),
+                    .padding(top = 14.dp, bottom = safeBottomPadding + 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.48f))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .background(Color.Black.copy(alpha = 0.44f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     repeat(2) { index ->
                         val active = pagerState.currentPage == index
                         Box(
                             modifier = Modifier
-                                .size(width = if (active) 16.dp else 5.dp, height = 5.dp)
+                                .size(width = if (active) 14.dp else 4.5.dp, height = 4.5.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (active) Color.White else Color.White.copy(alpha = 0.38f),
+                                    if (active) Color.White else Color.White.copy(alpha = 0.36f),
                                 ),
                         )
                     }
@@ -348,6 +384,12 @@ fun WinChairHomeScreen(
         val defaultLabel = when (tile.kind) {
             TileKind.CLOCK -> "Clock & Date"
             TileKind.DEVICE_STATUS -> "Device Status"
+            TileKind.PHOTOS -> "Photos"
+            TileKind.CONTACTS -> "People"
+            TileKind.CALENDAR -> "Calendar"
+            TileKind.MEDIA -> "Now Playing"
+            TileKind.STORAGE -> "Storage"
+            TileKind.FLASHLIGHT -> "Flashlight"
             TileKind.WIDGET -> tile.customLabel ?: "Widget"
             TileKind.APP -> appForTile?.label ?: tile.packageName ?: "App"
         }
@@ -390,8 +432,7 @@ fun WinChairHomeScreen(
         WinChairBuiltInTileDialog(
             accentColor = globalAccent,
             onDismiss = { showBuiltInPicker = false },
-            onAddClock = { store.addBuiltInTile(TileKind.CLOCK, TileSize.WIDE) },
-            onAddDeviceStatus = { store.addBuiltInTile(TileKind.DEVICE_STATUS, TileSize.MEDIUM) },
+            onAddTile = { kind -> store.addBuiltInTile(kind) },
         )
     }
 }
@@ -443,6 +484,9 @@ private fun StartLiveTilePage(
     appsByKey: Map<String, WinChairAppEntry>,
     notifications: Map<String, PackageNotificationSummary>,
     liveStatus: DeviceLiveStatus,
+    liveSnapshot: LiveContentSnapshot,
+    liveMedia: LiveMediaInfo?,
+    torchEnabled: Boolean,
     settings: WinChairSettings,
     globalAccent: Color,
     editMode: Boolean,
@@ -456,6 +500,9 @@ private fun StartLiveTilePage(
     onCycleTileSize: (String) -> Unit,
     onEditTile: (WinChairTile) -> Unit,
     onUnpinTile: (String) -> Unit,
+    onToggleFlashlight: () -> Unit,
+    onRequestPermissions: (Array<String>) -> Unit,
+    onScrollingChange: (Boolean) -> Unit,
     onOpenAllApps: () -> Unit,
     onOpenSearch: () -> Unit,
     onAddAppClick: () -> Unit,
@@ -478,6 +525,10 @@ private fun StartLiveTilePage(
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var unitPxCached by remember { mutableFloatStateOf(0f) }
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(scrollState.isScrollInProgress) {
+        onScrollingChange(scrollState.isScrollInProgress)
+    }
 
     // Gentle row-snap settle relative to the Start header so snapping never clips the header.
     LaunchedEffect(scrollState.isScrollInProgress, unitPxCached, headerHeightPx, draggingTileId) {
@@ -515,7 +566,7 @@ private fun StartLiveTilePage(
                 .padding(
                     start = sidePadding,
                     end = sidePadding,
-                    top = topPadding + 6.dp,
+                    top = topPadding + 10.dp,
                     bottom = bottomPadding + if (editMode) 96.dp else 52.dp,
                 ),
         ) {
@@ -531,7 +582,7 @@ private fun StartLiveTilePage(
                         onToggleEdit = { if (editMode) onExitEditMode() else onEnterEditMode() },
                         onOpenSettings = onOpenWinChairSettings,
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
 
@@ -547,7 +598,6 @@ private fun StartLiveTilePage(
                     val gapPx = with(density) { gap.toPx() }
                     val maxWidthPx = with(density) { maxWidth.toPx() }
                     val unitPx = ((maxWidthPx - gapPx * (columns - 1)) / columns).coerceAtLeast(36f)
-                    val unitDp = with(density) { unitPx.toDp() }
                     unitPxCached = unitPx
                     val stepPx = unitPx + gapPx
                     val totalHeightDp = with(density) {
@@ -662,6 +712,9 @@ private fun StartLiveTilePage(
                                     appEntry = appEntry,
                                     notifSummary = notifSummary,
                                     liveStatus = liveStatus,
+                                    liveSnapshot = liveSnapshot,
+                                    liveMedia = liveMedia,
+                                    torchEnabled = torchEnabled,
                                     settings = settings,
                                     globalAccent = globalAccent,
                                     editMode = editMode,
@@ -689,6 +742,80 @@ private fun StartLiveTilePage(
                                                     }
                                                 }
                                                 TileKind.DEVICE_STATUS -> onOpenSettings()
+                                                TileKind.PHOTOS -> {
+                                                    if (!liveSnapshot.hasPhotosPermission) {
+                                                        onRequestPermissions(WinChairLiveContentProvider.photosPermissions())
+                                                    } else {
+                                                        val opened = runCatching {
+                                                            launcher.startActivity(
+                                                                Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                            )
+                                                        }.isSuccess
+                                                        if (!opened) {
+                                                            onLaunchPackage("com.google.android.apps.photos")
+                                                        }
+                                                    }
+                                                }
+                                                TileKind.CONTACTS -> {
+                                                    if (!liveSnapshot.hasContactsPermission) {
+                                                        onRequestPermissions(arrayOf(android.Manifest.permission.READ_CONTACTS))
+                                                    } else {
+                                                        val opened = runCatching {
+                                                            launcher.startActivity(
+                                                                Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
+                                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                            )
+                                                        }.isSuccess
+                                                        if (!opened) {
+                                                            onLaunchPackage("com.google.android.contacts")
+                                                        }
+                                                    }
+                                                }
+                                                TileKind.CALENDAR -> {
+                                                    if (!liveSnapshot.hasCalendarPermission) {
+                                                        onRequestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR))
+                                                    } else {
+                                                        val timeUri = CalendarContract.CONTENT_URI.buildUpon()
+                                                            .appendPath("time")
+                                                            .build()
+                                                        val opened = runCatching {
+                                                            launcher.startActivity(
+                                                                Intent(Intent.ACTION_VIEW, timeUri)
+                                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                            )
+                                                        }.isSuccess
+                                                        if (!opened) {
+                                                            onLaunchPackage("com.google.android.calendar")
+                                                        }
+                                                    }
+                                                }
+                                                TileKind.MEDIA -> {
+                                                    if (liveMedia != null) {
+                                                        onLaunchPackage(liveMedia.packageName)
+                                                    } else {
+                                                        runCatching {
+                                                            launcher.startActivity(
+                                                                Intent.makeMainSelectorActivity(
+                                                                    Intent.ACTION_MAIN,
+                                                                    Intent.CATEGORY_APP_MUSIC,
+                                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                TileKind.STORAGE -> {
+                                                    val opened = runCatching {
+                                                        launcher.startActivity(
+                                                            Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+                                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                        )
+                                                    }.isSuccess
+                                                    if (!opened) {
+                                                        onOpenSettings()
+                                                    }
+                                                }
+                                                TileKind.FLASHLIGHT -> onToggleFlashlight()
                                                 TileKind.WIDGET -> Unit
                                             }
                                         }
@@ -697,6 +824,7 @@ private fun StartLiveTilePage(
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         if (!editMode) onEnterEditMode()
                                     },
+                                    onRequestPermissions = onRequestPermissions,
                                     onUnpin = { onUnpinTile(tile.id) },
                                     onCycleSize = { onCycleTileSize(tile.id) },
                                     onCustomize = { onEditTile(tile) },
@@ -837,12 +965,17 @@ private fun StartHeaderBar(
                 fontSize = 12.sp,
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             HeaderIconButton(Icons.Rounded.Search, "Search apps", onClick = onSearch)
             HeaderIconButton(
                 icon = if (editMode) Icons.Rounded.Check else Icons.Rounded.Edit,
                 contentDescription = if (editMode) "Done editing" else "Edit tiles",
-                tint = if (editMode) globalAccent else Color.White.copy(alpha = 0.9f),
+                tint = if (editMode) globalAccent else Color.White.copy(alpha = 0.92f),
+                highlighted = editMode,
+                globalAccent = globalAccent,
                 onClick = onToggleEdit,
             )
             HeaderIconButton(Icons.Rounded.Settings, "WinChair settings", onClick = onOpenSettings)
@@ -854,17 +987,25 @@ private fun StartHeaderBar(
 private fun HeaderIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
-    tint: Color = Color.White.copy(alpha = 0.9f),
+    tint: Color = Color.White.copy(alpha = 0.92f),
+    highlighted: Boolean = false,
+    globalAccent: Color = Color.White,
     onClick: () -> Unit,
 ) {
-    IconButton(
-        onClick = onClick,
+    Box(
         modifier = Modifier
-            .padding(start = 4.dp)
-            .size(36.dp)
+            .size(38.dp)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.08f))
-            .border(0.6.dp, Color.White.copy(alpha = 0.14f), CircleShape),
+            .background(
+                if (highlighted) globalAccent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.09f),
+            )
+            .border(
+                width = 0.7.dp,
+                color = if (highlighted) globalAccent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
+                shape = CircleShape,
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         Icon(imageVector = icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
     }
@@ -929,6 +1070,37 @@ private fun EmptyStartPlaceholder(
     }
 }
 
+private enum class AutoLiveKind {
+    PHOTOS,
+    CONTACTS,
+    CALENDAR,
+    MEDIA,
+}
+
+private fun detectAutoLiveKind(
+    tile: WinChairTile,
+    appEntry: WinChairAppEntry?,
+    liveMediaPackage: String?,
+): AutoLiveKind? {
+    if (tile.kind != TileKind.APP) return null
+    val pkg = (tile.packageName ?: "").lowercase()
+    val label = (appEntry?.label ?: "").lowercase()
+    val hay = "$pkg $label"
+    if (liveMediaPackage != null && pkg.isNotEmpty() && pkg == liveMediaPackage.lowercase()) {
+        return AutoLiveKind.MEDIA
+    }
+    return when {
+        pkg == "com.google.android.apps.photos" ||
+            pkg == "com.nothing.gallery" ||
+            Regex("\\b(photos|gallery|pictures)\\b").containsMatchIn(hay) -> AutoLiveKind.PHOTOS
+        pkg == "com.google.android.calendar" ||
+            Regex("\\b(calendar|agenda)\\b").containsMatchIn(hay) -> AutoLiveKind.CALENDAR
+        pkg == "com.google.android.contacts" ||
+            Regex("\\b(contacts|people)\\b").containsMatchIn(hay) -> AutoLiveKind.CONTACTS
+        else -> null
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LiveTileCard(
@@ -937,48 +1109,62 @@ private fun LiveTileCard(
     appEntry: WinChairAppEntry?,
     notifSummary: PackageNotificationSummary?,
     liveStatus: DeviceLiveStatus,
+    liveSnapshot: LiveContentSnapshot,
+    liveMedia: LiveMediaInfo?,
+    torchEnabled: Boolean,
     settings: WinChairSettings,
     globalAccent: Color,
     editMode: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onRequestPermissions: (Array<String>) -> Unit,
     onUnpin: () -> Unit,
     onCycleSize: () -> Unit,
     onCustomize: () -> Unit,
 ) {
     val shape = RoundedCornerShape(settings.cornerRadiusDp.dp)
-    val baseColor = tile.accentColorArgb?.let { Color(it.toInt()) } ?: globalAccent
+    val baseColor = when {
+        tile.kind == TileKind.FLASHLIGHT && torchEnabled -> Color(0xFFFFB300)
+        tile.accentColorArgb != null -> Color(tile.accentColorArgb.toInt())
+        else -> globalAccent
+    }
     val effectiveAlpha = if (settings.acrylicEnabled) {
         settings.tileOpacity.coerceIn(0.22f, 1f)
     } else {
         1f
     }
 
-    val tileBackgroundBrush = remember(baseColor, effectiveAlpha, tile.kind) {
-        if (tile.kind == TileKind.WIDGET) {
-            Brush.verticalGradient(
+    val tileBackgroundBrush = remember(baseColor, effectiveAlpha, tile.kind, torchEnabled) {
+        when {
+            tile.kind == TileKind.WIDGET -> Brush.verticalGradient(
                 listOf(
                     Color(0xFF1A1E24).copy(alpha = effectiveAlpha.coerceAtLeast(0.58f)),
                     Color(0xFF111419).copy(alpha = effectiveAlpha.coerceAtLeast(0.68f)),
                 ),
             )
-        } else {
-            Brush.linearGradient(
+            tile.kind == TileKind.FLASHLIGHT && torchEnabled -> Brush.linearGradient(
                 colors = listOf(
-                    baseColor.copy(alpha = (effectiveAlpha + 0.08f).coerceAtMost(1f)),
+                    Color(0xFFFFD54F).copy(alpha = 0.96f),
+                    Color(0xFFE68900).copy(alpha = 0.92f),
+                ),
+            )
+            else -> Brush.linearGradient(
+                colors = listOf(
+                    baseColor.copy(alpha = (effectiveAlpha + 0.06f).coerceAtMost(1f)),
                     baseColor.copy(alpha = effectiveAlpha),
                 ),
             )
         }
     }
 
-    val borderBrush = remember(settings.fluentBorderHighlight, editMode) {
+    val borderBrush = remember(settings.fluentBorderHighlight, editMode, torchEnabled, tile.kind) {
         when {
             editMode -> SolidColor(Color.White.copy(alpha = 0.65f))
+            tile.kind == TileKind.FLASHLIGHT && torchEnabled -> SolidColor(Color(0xFFFFF3C4).copy(alpha = 0.85f))
             settings.fluentBorderHighlight -> Brush.linearGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.34f),
-                    Color.White.copy(alpha = 0.08f),
+                    Color.White.copy(alpha = 0.24f),
+                    Color.White.copy(alpha = 0.05f),
                 ),
             )
             else -> SolidColor(Color.Transparent)
@@ -990,11 +1176,41 @@ private fun LiveTileCard(
         ?: when (tile.kind) {
             TileKind.CLOCK -> "Clock"
             TileKind.DEVICE_STATUS -> "Device"
+            TileKind.PHOTOS -> "Photos"
+            TileKind.CONTACTS -> "People"
+            TileKind.CALENDAR -> "Calendar"
+            TileKind.MEDIA -> "Now Playing"
+            TileKind.STORAGE -> "Storage"
+            TileKind.FLASHLIGHT -> "Flashlight"
             TileKind.WIDGET -> "Widget"
             TileKind.APP -> tile.packageName?.substringAfterLast('.') ?: "App"
         }
 
+    val autoLiveKind = remember(
+        tile.kind,
+        tile.packageName,
+        tile.showLiveContent,
+        tile.size,
+        appEntry?.label,
+        settings.autoLiveContentForApps,
+        liveMedia?.packageName,
+    ) {
+        if (settings.autoLiveContentForApps && tile.showLiveContent && tile.size != TileSize.SMALL) {
+            detectAutoLiveKind(tile, appEntry, liveMedia?.packageName)
+        } else {
+            null
+        }
+    }
+
+    val isPhotoBacked = (tile.kind == TileKind.PHOTOS && liveSnapshot.photos.isNotEmpty()) ||
+        (tile.kind == TileKind.CONTACTS && liveSnapshot.contacts.isNotEmpty()) ||
+        (tile.kind == TileKind.MEDIA && liveMedia?.albumArt != null) ||
+        (autoLiveKind == AutoLiveKind.PHOTOS && liveSnapshot.photos.isNotEmpty()) ||
+        (autoLiveKind == AutoLiveKind.CONTACTS && liveSnapshot.contacts.isNotEmpty()) ||
+        (autoLiveKind == AutoLiveKind.MEDIA && liveMedia?.albumArt != null)
+
     val showNotifSnippet = tile.kind == TileKind.APP &&
+        autoLiveKind == null &&
         tile.showLiveContent &&
         settings.showLiveTileSnippets &&
         tile.size != TileSize.SMALL &&
@@ -1002,7 +1218,7 @@ private fun LiveTileCard(
         (!notifSummary.latestTitle.isNullOrBlank() || !notifSummary.latestText.isNullOrBlank())
 
     // Stagger live tile flip phase by tile hash so tiles feel organically alive rather than robotic.
-    val phaseOffset = remember(tile.id) { kotlin.math.abs(tile.id.hashCode()) % 2 }
+    val phaseOffset = remember(tile.id) { kotlin.math.abs(tile.id.hashCode()) % 3 }
     val showSnippetFrame = showNotifSnippet && ((liveStatus.tickCount + phaseOffset) % 2L == 1L)
 
     val interactionSource = remember { MutableInteractionSource() }
@@ -1023,7 +1239,7 @@ private fun LiveTileCard(
             .clip(shape)
             .background(tileBackgroundBrush)
             .border(
-                width = if (editMode) 1.5.dp else 0.85.dp,
+                width = if (editMode) 1.5.dp else 0.8.dp,
                 brush = borderBrush,
                 shape = shape,
             )
@@ -1043,6 +1259,50 @@ private fun LiveTileCard(
 
             TileKind.DEVICE_STATUS -> DeviceStatusLiveTileContent(
                 liveStatus = liveStatus,
+                size = tile.size,
+                label = displayLabel,
+            )
+
+            TileKind.PHOTOS -> PhotosLiveTileContent(
+                photos = liveSnapshot.photos,
+                hasPermission = liveSnapshot.hasPhotosPermission,
+                tickCount = liveStatus.tickCount + phaseOffset,
+                size = tile.size,
+                label = displayLabel,
+            )
+
+            TileKind.CONTACTS -> ContactsLiveTileContent(
+                contacts = liveSnapshot.contacts,
+                hasPermission = liveSnapshot.hasContactsPermission,
+                tickCount = liveStatus.tickCount + phaseOffset,
+                size = tile.size,
+                label = displayLabel,
+            )
+
+            TileKind.CALENDAR -> CalendarLiveTileContent(
+                liveStatus = liveStatus,
+                events = liveSnapshot.events,
+                hasPermission = liveSnapshot.hasCalendarPermission,
+                tickCount = liveStatus.tickCount + phaseOffset,
+                size = tile.size,
+                label = displayLabel,
+                onAllowClick = null,
+            )
+
+            TileKind.MEDIA -> MediaLiveTileContent(
+                media = liveMedia,
+                size = tile.size,
+                label = displayLabel,
+            )
+
+            TileKind.STORAGE -> StorageLiveTileContent(
+                liveStatus = liveStatus,
+                size = tile.size,
+                label = displayLabel,
+            )
+
+            TileKind.FLASHLIGHT -> FlashlightLiveTileContent(
+                enabled = torchEnabled,
                 size = tile.size,
                 label = displayLabel,
             )
@@ -1067,79 +1327,151 @@ private fun LiveTileCard(
             }
 
             TileKind.APP -> {
-                AnimatedContent(
-                    targetState = showSnippetFrame,
-                    transitionSpec = {
-                        (slideInVertically { height -> height } + fadeIn()) togetherWith
-                            (slideOutVertically { height -> -height } + fadeOut())
-                    },
-                    label = "liveTile_${tile.id}",
-                ) { showingSnippet ->
-                    if (showingSnippet && notifSummary != null) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    Icons.Rounded.NotificationsActive,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.9f),
-                                    modifier = Modifier.size(14.dp),
+                when {
+                    autoLiveKind == AutoLiveKind.PHOTOS &&
+                        liveSnapshot.hasPhotosPermission &&
+                        liveSnapshot.photos.isNotEmpty() -> {
+                        PhotosLiveTileContent(
+                            photos = liveSnapshot.photos,
+                            hasPermission = true,
+                            tickCount = liveStatus.tickCount + phaseOffset,
+                            size = tile.size,
+                            label = displayLabel,
+                        )
+                    }
+
+                    autoLiveKind == AutoLiveKind.CALENDAR -> {
+                        CalendarLiveTileContent(
+                            liveStatus = liveStatus,
+                            events = liveSnapshot.events,
+                            hasPermission = liveSnapshot.hasCalendarPermission,
+                            tickCount = liveStatus.tickCount + phaseOffset,
+                            size = tile.size,
+                            label = displayLabel,
+                            onAllowClick = if (!editMode && !liveSnapshot.hasCalendarPermission) {
+                                { onRequestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR)) }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+
+                    autoLiveKind == AutoLiveKind.CONTACTS &&
+                        liveSnapshot.hasContactsPermission &&
+                        liveSnapshot.contacts.isNotEmpty() -> {
+                        ContactsLiveTileContent(
+                            contacts = liveSnapshot.contacts,
+                            hasPermission = true,
+                            tickCount = liveStatus.tickCount + phaseOffset,
+                            size = tile.size,
+                            label = displayLabel,
+                        )
+                    }
+
+                    autoLiveKind == AutoLiveKind.MEDIA && liveMedia != null -> {
+                        MediaLiveTileContent(
+                            media = liveMedia,
+                            size = tile.size,
+                            label = displayLabel,
+                        )
+                    }
+
+                    else -> {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AnimatedContent(
+                                targetState = showSnippetFrame,
+                                transitionSpec = {
+                                    (slideInVertically { height -> height } + fadeIn()) togetherWith
+                                        (slideOutVertically { height -> -height } + fadeOut())
+                                },
+                                label = "liveTile_${tile.id}",
+                            ) { showingSnippet ->
+                                if (showingSnippet && notifSummary != null) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.NotificationsActive,
+                                                contentDescription = null,
+                                                tint = Color.White.copy(alpha = 0.9f),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = notifSummary.latestTitle ?: displayLabel,
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = notifSummary.latestText ?: "${notifSummary.count} notification(s)",
+                                            color = Color.White.copy(alpha = 0.88f),
+                                            fontSize = if (tile.size == TileSize.LARGE) 15.sp else 12.sp,
+                                            maxLines = if (tile.size == TileSize.LARGE) 6 else 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                            lineHeight = 16.sp,
+                                        )
+                                        Text(
+                                            text = displayLabel,
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                } else {
+                                    AppTileIconContent(
+                                        appEntry = appEntry,
+                                        label = displayLabel,
+                                        size = tile.size,
+                                        useMonochrome = settings.monochromeTileIcons,
+                                    )
+                                }
+                            }
+
+                            if (!editMode && autoLiveKind == AutoLiveKind.PHOTOS && !liveSnapshot.hasPhotosPermission) {
+                                InlineAllowLiveChip(
+                                    text = "Live",
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(7.dp),
+                                    onClick = { onRequestPermissions(WinChairLiveContentProvider.photosPermissions()) },
                                 )
-                                Text(
-                                    text = notifSummary.latestTitle ?: displayLabel,
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            } else if (!editMode && autoLiveKind == AutoLiveKind.CONTACTS && !liveSnapshot.hasContactsPermission) {
+                                InlineAllowLiveChip(
+                                    text = "Live",
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(7.dp),
+                                    onClick = { onRequestPermissions(arrayOf(android.Manifest.permission.READ_CONTACTS)) },
                                 )
                             }
-                            Text(
-                                text = notifSummary.latestText ?: "${notifSummary.count} notification(s)",
-                                color = Color.White.copy(alpha = 0.88f),
-                                fontSize = if (tile.size == TileSize.LARGE) 15.sp else 12.sp,
-                                maxLines = if (tile.size == TileSize.LARGE) 6 else 3,
-                                overflow = TextOverflow.Ellipsis,
-                                lineHeight = 16.sp,
-                            )
-                            Text(
-                                text = displayLabel,
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
-                    } else {
-                        AppTileIconContent(
-                            appEntry = appEntry,
-                            label = displayLabel,
-                            size = tile.size,
-                            useMonochrome = settings.monochromeTileIcons,
-                        )
                     }
                 }
             }
         }
 
-        // Subtle Windows 11 Fluent glass sheen along top edge
-        if (tile.kind != TileKind.WIDGET && settings.fluentBorderHighlight) {
+        // Ultra-subtle Windows 11 Fluent sheen along top edge (skipped on widgets & photo-backed tiles)
+        if (tile.kind != TileKind.WIDGET && !isPhotoBacked && settings.fluentBorderHighlight) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp)
+                    .height(52.dp)
                     .align(Alignment.TopCenter)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.13f),
+                                Color.White.copy(alpha = 0.055f),
                                 Color.Transparent,
                             ),
                         ),
@@ -1232,6 +1564,30 @@ private fun LiveTileCard(
 }
 
 @Composable
+private fun InlineAllowLiveChip(
+    text: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.42f))
+            .border(0.6.dp, Color.White.copy(alpha = 0.3f), CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = Color.White.copy(alpha = 0.9f),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
 private fun AppTileIconContent(
     appEntry: WinChairAppEntry?,
     label: String,
@@ -1244,10 +1600,10 @@ private fun AppTileIconContent(
         appEntry?.iconBitmap
     }
     val iconSize = when (size) {
-        TileSize.SMALL -> if (useMonochrome && appEntry?.monoIconBitmap != null) 34.dp else 32.dp
-        TileSize.MEDIUM -> if (useMonochrome && appEntry?.monoIconBitmap != null) 64.dp else 56.dp
-        TileSize.WIDE -> if (useMonochrome && appEntry?.monoIconBitmap != null) 70.dp else 62.dp
-        TileSize.LARGE -> if (useMonochrome && appEntry?.monoIconBitmap != null) 92.dp else 80.dp
+        TileSize.SMALL -> if (useMonochrome && appEntry?.monoIconBitmap != null) 38.dp else 34.dp
+        TileSize.MEDIUM -> if (useMonochrome && appEntry?.monoIconBitmap != null) 68.dp else 58.dp
+        TileSize.WIDE -> if (useMonochrome && appEntry?.monoIconBitmap != null) 72.dp else 62.dp
+        TileSize.LARGE -> if (useMonochrome && appEntry?.monoIconBitmap != null) 96.dp else 82.dp
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1295,14 +1651,14 @@ private fun ClockLiveTileContent(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(if (size == TileSize.SMALL) 4.dp else 12.dp),
+            .padding(if (size == TileSize.SMALL) 4.dp else 13.dp),
     ) {
         if (size == TileSize.SMALL) {
             Text(
                 text = liveStatus.timeText,
                 color = Color.White,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Light,
+                fontWeight = FontWeight.Normal,
                 modifier = Modifier.align(Alignment.Center),
             )
         } else {
@@ -1312,53 +1668,59 @@ private fun ClockLiveTileContent(
                         text = liveStatus.timeText,
                         color = Color.White,
                         fontSize = when (size) {
-                            TileSize.WIDE -> 48.sp
-                            TileSize.LARGE -> 64.sp
+                            TileSize.WIDE -> 50.sp
+                            TileSize.LARGE -> 66.sp
                             else -> 32.sp
                         },
-                        fontWeight = FontWeight.Thin,
+                        fontWeight = FontWeight.Light,
+                        letterSpacing = (-1.5).sp,
                         lineHeight = 52.sp,
                     )
                     if (liveStatus.amPmText.isNotEmpty()) {
                         Text(
                             text = " ${liveStatus.amPmText}",
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = Color.White.copy(alpha = 0.80f),
                             fontSize = if (size == TileSize.MEDIUM) 12.sp else 16.sp,
                             fontWeight = FontWeight.Light,
-                            modifier = Modifier.padding(bottom = 6.dp),
+                            modifier = Modifier.padding(bottom = 7.dp),
                         )
                     }
                 }
                 Text(
                     text = "${liveStatus.dayOfWeek}, ${liveStatus.dateText}",
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = Color.White.copy(alpha = 0.88f),
                     fontSize = if (size == TileSize.MEDIUM) 12.sp else 15.sp,
                     fontWeight = FontWeight.Light,
                 )
             }
             if (liveStatus.batteryPercent >= 0 && size != TileSize.MEDIUM) {
                 Row(
-                    modifier = Modifier.align(Alignment.TopEnd),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.16f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Icon(
                         imageVector = if (liveStatus.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(16.dp),
+                        tint = if (liveStatus.isCharging) Color(0xFF9BF6A0) else Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.size(14.dp),
                     )
                     Text(
                         text = "${liveStatus.batteryPercent}%",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
                 }
             }
             Text(
                 text = label,
-                color = Color.White.copy(alpha = 0.65f),
+                color = Color.White.copy(alpha = 0.7f),
                 fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.BottomStart),
             )
@@ -1372,12 +1734,12 @@ private fun ClockLiveTileContent(
                         Icon(
                             imageVector = Icons.Rounded.Alarm,
                             contentDescription = "Next alarm",
-                            tint = Color.White.copy(alpha = 0.78f),
+                            tint = Color.White.copy(alpha = 0.82f),
                             modifier = Modifier.size(13.dp),
                         )
                         Text(
                             text = alarm,
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = Color.White.copy(alpha = 0.82f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -1400,6 +1762,11 @@ private fun DeviceStatusLiveTileContent(
         liveStatus.batteryPercent in 0..20 -> Color(0xFFFF6B6B)
         else -> Color(0xFF4CC2FF)
     }
+    val ramPct = liveStatus.ramUsedPercent.coerceIn(0, 100)
+    val ramColor = when {
+        ramPct >= 88 -> Color(0xFFFF9F43)
+        else -> Color(0xFFA78BFA)
+    }
 
     Box(
         modifier = Modifier
@@ -1419,77 +1786,813 @@ private fun DeviceStatusLiveTileContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopStart),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = if (liveStatus.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
-                        contentDescription = null,
-                        tint = gaugeColor,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = if (liveStatus.batteryPercent >= 0) "$pct%" else "--",
-                        color = Color.White,
-                        fontSize = if (size == TileSize.LARGE) 40.sp else 28.sp,
-                        fontWeight = FontWeight.Light,
-                    )
-                }
-                Text(
-                    text = buildString {
-                        append(if (liveStatus.isCharging) "Charging" else "Battery")
-                        liveStatus.batteryTempC?.let { temp ->
-                            append(" · ${"%.1f".format(temp)}°C")
-                        }
-                    },
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 11.sp,
-                )
-                if (liveStatus.batteryPercent >= 0) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f)),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Box(
+                        Icon(
+                            imageVector = if (liveStatus.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                            contentDescription = null,
+                            tint = gaugeColor,
+                            modifier = Modifier.size(19.dp),
+                        )
+                        Text(
+                            text = if (liveStatus.batteryPercent >= 0) "$pct%" else "--",
+                            color = Color.White,
+                            fontSize = if (size == TileSize.LARGE) 38.sp else 26.sp,
+                            fontWeight = FontWeight.Light,
+                        )
+                    }
+                    if (liveStatus.refreshRateHz > 0) {
+                        Text(
+                            text = "${liveStatus.refreshRateHz}Hz",
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier
-                                .fillMaxWidth(pct / 100f)
-                                .fillMaxHeight()
                                 .clip(CircleShape)
-                                .background(gaugeColor),
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
-                val metrics = listOfNotNull(
-                    if (liveStatus.ramUsedPercent >= 0) "RAM ${liveStatus.ramUsedPercent}%" else null,
-                    if (liveStatus.refreshRateHz > 0) "${liveStatus.refreshRateHz}Hz" else null,
-                ).joinToString(" · ")
-                if (metrics.isNotEmpty()) {
-                    Text(
-                        text = metrics,
-                        color = Color.White.copy(alpha = 0.80f),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(top = 2.dp),
+
+                // Battery bar
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (liveStatus.isCharging) "Charging" else "Battery",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 10.sp,
+                        )
+                        liveStatus.batteryTempC?.let { temp ->
+                            Text(
+                                text = "${"%.1f".format(temp)}°C",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 10.sp,
+                            )
+                        }
+                    }
+                    FluentProgressBar(
+                        fraction = if (liveStatus.batteryPercent >= 0) pct / 100f else 0f,
+                        color = gaugeColor,
                     )
                 }
-                if (size != TileSize.MEDIUM && liveStatus.ramSummary.isNotEmpty()) {
+
+                // RAM bar
+                if (liveStatus.ramUsedPercent >= 0) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "RAM",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 10.sp,
+                            )
+                            Text(
+                                text = if (size != TileSize.MEDIUM && liveStatus.ramSummary.isNotEmpty()) {
+                                    "${liveStatus.ramSummary} ($ramPct%)"
+                                } else {
+                                    "$ramPct%"
+                                },
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 10.sp,
+                            )
+                        }
+                        FluentProgressBar(
+                            fraction = ramPct / 100f,
+                            color = ramColor,
+                        )
+                    }
+                }
+
+                if (liveStatus.storageSummary.isNotEmpty()) {
                     Text(
-                        text = "Memory ${liveStatus.ramSummary}",
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 11.sp,
+                        text = liveStatus.storageSummary.substringBefore(" of "),
+                        color = Color.White.copy(alpha = 0.58f),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
             Text(
                 text = label,
-                color = Color.White.copy(alpha = 0.82f),
+                color = Color.White.copy(alpha = 0.80f),
+                fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FluentProgressBar(
+    fraction: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(4.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.14f)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(color),
+        )
+    }
+}
+
+@Composable
+private fun PhotosLiveTileContent(
+    photos: List<LivePhotoItem>,
+    hasPermission: Boolean,
+    tickCount: Long,
+    size: TileSize,
+    label: String,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (hasPermission && photos.isNotEmpty()) {
+            val activeIndex = ((tickCount % photos.size.toLong()).toInt() + photos.size) % photos.size
+            Crossfade(
+                targetState = photos[activeIndex],
+                animationSpec = tween(durationMillis = 650),
+                label = "photosTile",
+            ) { item ->
+                Image(
+                    bitmap = item.thumbnail.asImageBitmap(),
+                    contentDescription = label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (size != TileSize.SMALL) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
+                            ),
+                        ),
+                )
+                Text(
+                    text = label,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PhotoLibrary,
+                    contentDescription = label,
+                    tint = Color.White,
+                    modifier = Modifier.size(if (size == TileSize.SMALL) 24.dp else 34.dp),
+                )
+                if (size != TileSize.SMALL) {
+                    Text(
+                        text = if (hasPermission) "No photos yet" else "Tap to allow photos",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (size != TileSize.SMALL) {
+                Text(
+                    text = label,
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactsLiveTileContent(
+    contacts: List<LiveContactItem>,
+    hasPermission: Boolean,
+    tickCount: Long,
+    size: TileSize,
+    label: String,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (hasPermission && contacts.isNotEmpty()) {
+            val cols = when (size) {
+                TileSize.SMALL -> 2
+                TileSize.WIDE -> 4
+                else -> 3
+            }
+            val rows = when (size) {
+                TileSize.SMALL -> 2
+                TileSize.WIDE -> 2
+                else -> 3
+            }
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                for (r in 0 until rows) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        for (c in 0 until cols) {
+                            val cellIndex = r * cols + c
+                            val contactIdx = (((tickCount + cellIndex) % contacts.size.toLong()).toInt() + contacts.size) % contacts.size
+                            val contact = contacts[contactIdx]
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(Color(contact.colorArgb.toInt())),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Crossfade(
+                                    targetState = contact,
+                                    animationSpec = tween(durationMillis = 550),
+                                    label = "peopleCell_$cellIndex",
+                                ) { item ->
+                                    if (item.photoBitmap != null) {
+                                        Image(
+                                            bitmap = item.photoBitmap.asImageBitmap(),
+                                            contentDescription = item.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = item.initials,
+                                                color = Color.White.copy(alpha = 0.94f),
+                                                fontSize = when (size) {
+                                                    TileSize.SMALL -> 10.sp
+                                                    TileSize.LARGE -> 22.sp
+                                                    else -> 14.sp
+                                                },
+                                                fontWeight = FontWeight.Light,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (size != TileSize.SMALL) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+                            ),
+                        ),
+                )
+                Text(
+                    text = label,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Contacts,
+                    contentDescription = label,
+                    tint = Color.White,
+                    modifier = Modifier.size(if (size == TileSize.SMALL) 24.dp else 32.dp),
+                )
+                if (size != TileSize.SMALL) {
+                    Text(
+                        text = if (hasPermission) "No contacts" else "Tap for People",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (size != TileSize.SMALL) {
+                Text(
+                    text = label,
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarLiveTileContent(
+    liveStatus: DeviceLiveStatus,
+    events: List<LiveCalendarEvent>,
+    hasPermission: Boolean,
+    tickCount: Long,
+    size: TileSize,
+    label: String,
+    onAllowClick: (() -> Unit)?,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(if (size == TileSize.SMALL) 4.dp else 11.dp),
+    ) {
+        when (size) {
+            TileSize.SMALL -> {
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = liveStatus.dayShort,
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = liveStatus.dayNumber,
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Light,
+                        lineHeight = 20.sp,
+                    )
+                }
+            }
+
+            TileSize.MEDIUM -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = liveStatus.dayNumber,
+                            color = Color.White,
+                            fontSize = 36.sp,
+                            fontWeight = FontWeight.Light,
+                            lineHeight = 36.sp,
+                        )
+                        Text(
+                            text = liveStatus.dayShort,
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(bottom = 5.dp),
+                        )
+                    }
+
+                    if (hasPermission && events.isNotEmpty()) {
+                        val ev = events[((tickCount % events.size.toLong()).toInt() + events.size) % events.size]
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(ev.colorArgb.toInt())),
+                                )
+                                Text(
+                                    text = ev.title,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = ev.timeLabel,
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = if (hasPermission) "No events soon" else "Tap for agenda",
+                            color = Color.White.copy(alpha = 0.76f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Text(
+                    text = label,
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 11.sp,
+                    modifier = Modifier.align(Alignment.BottomStart),
+                )
+                onAllowClick?.let { allow ->
+                    InlineAllowLiveChip(
+                        text = "Allow",
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                        onClick = allow,
+                    )
+                }
+            }
+
+            TileSize.WIDE, TileSize.LARGE -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.width(if (size == TileSize.LARGE) 96.dp else 72.dp),
+                    ) {
+                        Text(
+                            text = liveStatus.dayShort,
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = if (size == TileSize.LARGE) 16.sp else 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = liveStatus.dayNumber,
+                            color = Color.White,
+                            fontSize = if (size == TileSize.LARGE) 54.sp else 44.sp,
+                            fontWeight = FontWeight.Light,
+                            lineHeight = if (size == TileSize.LARGE) 54.sp else 44.sp,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (hasPermission && events.isNotEmpty()) {
+                            val maxEvents = if (size == TileSize.LARGE) 4 else 2
+                            events.take(maxEvents).forEach { ev ->
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(ev.colorArgb.toInt())),
+                                        )
+                                        Text(
+                                            text = ev.title,
+                                            color = Color.White,
+                                            fontSize = if (size == TileSize.LARGE) 14.sp else 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Text(
+                                        text = ev.timeLabel,
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = liveStatus.dayOfWeek,
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Light,
+                            )
+                            Text(
+                                text = if (hasPermission) "No upcoming events" else "Tap to allow calendar access",
+                                color = Color.White.copy(alpha = 0.75f),
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = label,
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 11.sp,
+                    modifier = Modifier.align(Alignment.BottomStart),
+                )
+                onAllowClick?.let { allow ->
+                    InlineAllowLiveChip(
+                        text = "Allow",
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                        onClick = allow,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaLiveTileContent(
+    media: LiveMediaInfo?,
+    size: TileSize,
+    label: String,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (media?.albumArt != null) {
+            Image(
+                bitmap = media.albumArt.asImageBitmap(),
+                contentDescription = media.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(0.36f),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.25f), Color.Black.copy(alpha = 0.72f)),
+                        ),
+                    ),
+            )
+        }
+
+        if (media == null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = label,
+                    tint = Color.White,
+                    modifier = Modifier.size(if (size == TileSize.SMALL) 24.dp else 32.dp),
+                )
+                if (size != TileSize.SMALL) {
+                    Text(
+                        text = "Nothing playing",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (size != TileSize.SMALL) {
+                Text(
+                    text = label,
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                )
+            }
+        } else if (size == TileSize.SMALL) {
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = media.title,
+                tint = Color.White,
+                modifier = Modifier
+                    .size(26.dp)
+                    .align(Alignment.Center),
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (media.albumArt != null && size != TileSize.MEDIUM) {
+                    Image(
+                        bitmap = media.albumArt.asImageBitmap(),
+                        contentDescription = media.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(if (size == TileSize.LARGE) 96.dp else 68.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(6.dp)),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (media.isPlaying) Color(0xFF7EE787) else Color.White.copy(alpha = 0.5f)),
+                        )
+                        Text(
+                            text = if (media.isPlaying) "NOW PLAYING" else "PAUSED",
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp,
+                        )
+                    }
+                    Text(
+                        text = media.title,
+                        color = Color.White,
+                        fontSize = if (size == TileSize.LARGE) 19.sp else 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = if (size == TileSize.LARGE) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    media.artist?.let { artist ->
+                        Text(
+                            text = artist,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageLiveTileContent(
+    liveStatus: DeviceLiveStatus,
+    size: TileSize,
+    label: String,
+) {
+    val usedPct = liveStatus.storageUsedPercent.coerceIn(0, 100)
+    val barColor = when {
+        usedPct >= 90 -> Color(0xFFFF6B6B)
+        usedPct >= 78 -> Color(0xFFFFB74D)
+        else -> Color(0xFF4CC2FF)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(if (size == TileSize.SMALL) 4.dp else 11.dp),
+    ) {
+        if (size == TileSize.SMALL) {
+            Text(
+                text = if (liveStatus.storageUsedPercent >= 0) "$usedPct%" else "--",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopStart),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Storage,
+                        contentDescription = null,
+                        tint = barColor,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Text(
+                        text = if (liveStatus.storageUsedPercent >= 0) "$usedPct% used" else "--",
+                        color = Color.White,
+                        fontSize = if (size == TileSize.LARGE) 28.sp else 20.sp,
+                        fontWeight = FontWeight.Light,
+                    )
+                }
+                FluentProgressBar(
+                    fraction = if (liveStatus.storageUsedPercent >= 0) usedPct / 100f else 0f,
+                    color = barColor,
+                )
+                if (liveStatus.storageSummary.isNotEmpty()) {
+                    Text(
+                        text = liveStatus.storageSummary,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Text(
+                text = label,
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FlashlightLiveTileContent(
+    enabled: Boolean,
+    size: TileSize,
+    label: String,
+) {
+    val contentTint = if (enabled) Color(0xFF1A1400) else Color.White
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(if (size == TileSize.SMALL) 6.dp else 12.dp),
+    ) {
+        Icon(
+            imageVector = if (enabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+            contentDescription = label,
+            tint = contentTint,
+            modifier = Modifier
+                .size(
+                    when (size) {
+                        TileSize.SMALL -> 28.dp
+                        TileSize.LARGE -> 64.dp
+                        else -> 42.dp
+                    },
+                )
+                .align(Alignment.Center)
+                .offset(y = if (size == TileSize.SMALL) 0.dp else (-6).dp),
+        )
+        if (size != TileSize.SMALL) {
+            Text(
+                text = "$label · ${if (enabled) "ON" else "OFF"}",
+                color = contentTint.copy(alpha = 0.9f),
                 fontSize = 12.sp,
+                fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier.align(Alignment.BottomStart),
             )
         }

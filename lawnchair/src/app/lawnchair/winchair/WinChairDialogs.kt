@@ -36,15 +36,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -505,7 +511,7 @@ fun WinChairTileCustomizeDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Live Tile updates", fontSize = 14.sp, color = Color.White)
                             Text(
-                                "Rotate notification snippets when permitted",
+                                "Rotate notifications, photos, calendar & media when permitted",
                                 fontSize = 11.sp,
                                 color = Color.White.copy(alpha = 0.6f),
                             )
@@ -663,13 +669,81 @@ fun WinChairAppPickerDialog(
     }
 }
 
+private data class BuiltInTileOption(
+    val kind: TileKind,
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val tint: Color,
+)
+
 @Composable
 fun WinChairBuiltInTileDialog(
     accentColor: Color,
     onDismiss: () -> Unit,
-    onAddClock: () -> Unit,
-    onAddDeviceStatus: () -> Unit,
+    onAddTile: (TileKind) -> Unit,
 ) {
+    val options = remember(accentColor) {
+        listOf(
+            BuiltInTileOption(
+                kind = TileKind.CLOCK,
+                title = "Clock & Date",
+                subtitle = "Wide 4×2 · live time, date & next alarm",
+                icon = Icons.Rounded.Schedule,
+                tint = accentColor,
+            ),
+            BuiltInTileOption(
+                kind = TileKind.PHOTOS,
+                title = "Photos",
+                subtitle = "Wide 4×2 · cycles recent gallery photos",
+                icon = Icons.Rounded.PhotoLibrary,
+                tint = Color(0xFF0078D4),
+            ),
+            BuiltInTileOption(
+                kind = TileKind.CONTACTS,
+                title = "People / Contacts",
+                subtitle = "Medium 2×2 · animated photo & initials mosaic",
+                icon = Icons.Rounded.Contacts,
+                tint = Color(0xFF00A8A8),
+            ),
+            BuiltInTileOption(
+                kind = TileKind.CALENDAR,
+                title = "Calendar & Agenda",
+                subtitle = "Medium 2×2 · today's date & upcoming events",
+                icon = Icons.Rounded.CalendarMonth,
+                tint = Color(0xFF3A7AFE),
+            ),
+            BuiltInTileOption(
+                kind = TileKind.MEDIA,
+                title = "Now Playing",
+                subtitle = "Wide 4×2 · album art, track & artist",
+                icon = Icons.Rounded.MusicNote,
+                tint = Color(0xFF60A917),
+            ),
+            BuiltInTileOption(
+                kind = TileKind.DEVICE_STATUS,
+                title = "Device Status",
+                subtitle = "Medium 2×2 · battery, RAM, Hz & storage",
+                icon = Icons.Rounded.BatteryChargingFull,
+                tint = Color(0xFF4CC2FF),
+            ),
+            BuiltInTileOption(
+                kind = TileKind.STORAGE,
+                title = "Storage",
+                subtitle = "Medium 2×2 · free & used space gauge",
+                icon = Icons.Rounded.Storage,
+                tint = Color(0xFF8FA6B2),
+            ),
+            BuiltInTileOption(
+                kind = TileKind.FLASHLIGHT,
+                title = "Flashlight",
+                subtitle = "Small 1×1 · live one-tap torch toggle",
+                icon = Icons.Rounded.FlashlightOn,
+                tint = Color(0xFFFFC107),
+            ),
+        )
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             color = Color(0xFA14161A),
@@ -677,31 +751,77 @@ fun WinChairBuiltInTileDialog(
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 540.dp)
                 .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("Add Live Tile", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                SheetActionRow(
-                    icon = Icons.Rounded.Schedule,
-                    label = "Clock & Date (Wide 4×2)",
-                    accent = accentColor,
-                    onClick = {
-                        onAddClock()
-                        onDismiss()
-                    },
-                )
-                SheetActionRow(
-                    icon = Icons.Rounded.BatteryChargingFull,
-                    label = "Device Status (Battery 2×2)",
-                    accent = accentColor,
-                    onClick = {
-                        onAddDeviceStatus()
-                        onDismiss()
-                    },
-                )
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Add Live Tile", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    options.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onAddTile(option.kind)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(option.tint.copy(alpha = 0.22f))
+                                    .border(0.7.dp, option.tint.copy(alpha = 0.5f), RoundedCornerShape(6.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = option.icon,
+                                    contentDescription = null,
+                                    tint = option.tint,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = option.title,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = option.subtitle,
+                                    color = Color.White.copy(alpha = 0.62f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

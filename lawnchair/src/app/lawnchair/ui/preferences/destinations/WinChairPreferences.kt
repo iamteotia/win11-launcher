@@ -1,8 +1,11 @@
 package app.lawnchair.ui.preferences.destinations
 
+import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,8 +24,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
@@ -47,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -58,6 +65,7 @@ import app.lawnchair.ui.preferences.components.layout.PreferenceLayout
 import app.lawnchair.winchair.AccentSource
 import app.lawnchair.winchair.WinChairAccentPresets
 import app.lawnchair.winchair.WinChairAppsRepository
+import app.lawnchair.winchair.WinChairLiveContentProvider
 import app.lawnchair.winchair.WinChairStore
 import kotlin.math.roundToInt
 
@@ -72,10 +80,32 @@ fun WinChairPreferences(
     var notifListenerEnabled by remember {
         mutableStateOf(WinChairAppsRepository.isNotificationListenerEnabled(context))
     }
+    var photosGranted by remember {
+        mutableStateOf(WinChairLiveContentProvider.hasPhotosPermission(context))
+    }
+    var contactsGranted by remember {
+        mutableStateOf(WinChairLiveContentProvider.hasContactsPermission(context))
+    }
+    var calendarGranted by remember {
+        mutableStateOf(WinChairLiveContentProvider.hasCalendarPermission(context))
+    }
     var showResetConfirm by remember { mutableStateOf(false) }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+    fun refreshPermissions() {
         notifListenerEnabled = WinChairAppsRepository.isNotificationListenerEnabled(context)
+        photosGranted = WinChairLiveContentProvider.hasPhotosPermission(context)
+        contactsGranted = WinChairLiveContentProvider.hasContactsPermission(context)
+        calendarGranted = WinChairLiveContentProvider.hasCalendarPermission(context)
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        refreshPermissions()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        refreshPermissions()
     }
 
     val previewAccent = Color(settings.accentColorArgb.toInt())
@@ -315,7 +345,40 @@ fun WinChairPreferences(
             )
         }
 
-        PreferenceGroup(heading = "Live Tiles & Notifications") {
+        PreferenceGroup(heading = "Live Tile Sources & Permissions") {
+            WinChairPermissionRow(
+                icon = Icons.Rounded.PhotoLibrary,
+                title = "Photos",
+                subtitle = if (photosGranted) {
+                    "Granted · recent gallery photos cycle inside Photos tiles"
+                } else {
+                    "Allow gallery access so Photos tiles display real photos"
+                },
+                granted = photosGranted,
+                onRequest = { permLauncher.launch(WinChairLiveContentProvider.photosPermissions()) },
+            )
+            WinChairPermissionRow(
+                icon = Icons.Rounded.Contacts,
+                title = "People / Contacts",
+                subtitle = if (contactsGranted) {
+                    "Granted · animated photo & initials mosaic active"
+                } else {
+                    "Allow contacts access for the Windows Phone People Hub tile"
+                },
+                granted = contactsGranted,
+                onRequest = { permLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS)) },
+            )
+            WinChairPermissionRow(
+                icon = Icons.Rounded.CalendarMonth,
+                title = "Calendar & Agenda",
+                subtitle = if (calendarGranted) {
+                    "Granted · upcoming 14-day events shown on Calendar tiles"
+                } else {
+                    "Allow calendar access to show upcoming events on Calendar tiles"
+                },
+                granted = calendarGranted,
+                onRequest = { permLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR)) },
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -342,9 +405,9 @@ fun WinChairPreferences(
                         )
                         Text(
                             text = if (notifListenerEnabled) {
-                                "Live tile badges and notification snippets are active."
+                                "Badges, notification snippets, and Now Playing media tiles are active."
                             } else {
-                                "Optional: enables badge counts and live message snippets. On Android 13–15 (including Nothing OS), if greyed out after sideloading, open App Info → ⋮ → Allow restricted settings first."
+                                "Powers badge counts, live message snippets, and Now Playing media album art. On Android 13–15 (Nothing OS), if greyed out after sideloading, open App Info → ⋮ → Allow restricted settings first."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -357,7 +420,17 @@ fun WinChairPreferences(
                     Text(if (notifListenerEnabled) "Manage Notification Access" else "Enable Notification Access")
                 }
             }
+        }
 
+        PreferenceGroup(heading = "Live Tile Behavior") {
+            WinChairToggleRow(
+                title = "Auto-animate pinned app tiles",
+                subtitle = "Bring pinned Photos, Calendar, Contacts & active Music tiles to life automatically",
+                checked = settings.autoLiveContentForApps,
+                onCheckedChange = { checked ->
+                    store.updateSettings { it.copy(autoLiveContentForApps = checked) }
+                },
+            )
             WinChairToggleRow(
                 title = "Notification badge counts",
                 subtitle = "Display unread badge counters on pinned tiles and AppList",
@@ -382,7 +455,7 @@ fun WinChairPreferences(
             ) {
                 Text("Live refresh interval (battery-friendly, pauses in background)", style = MaterialTheme.typography.bodyMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(15 to "15s", 30 to "30s", 60 to "60s", 120 to "2m", 0 to "Off").forEach { (sec, label) ->
+                    listOf(5 to "5s", 10 to "10s", 15 to "15s", 30 to "30s", 60 to "60s", 0 to "Off").forEach { (sec, label) ->
                         FilterChip(
                             selected = settings.liveRefreshIntervalSeconds == sec,
                             onClick = { store.updateSettings { it.copy(liveRefreshIntervalSeconds = sec) } },
@@ -557,5 +630,65 @@ private fun WinChairSliderRow(
             valueRange = range,
             enabled = enabled,
         )
+    }
+}
+
+@Composable
+private fun WinChairPermissionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    onRequest: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !granted, onClick = onRequest)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (granted) Color(0xFF4CAF50) else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(22.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (granted) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF4CAF50).copy(alpha = 0.16f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Granted",
+                    tint = Color(0xFF4CAF50),
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = "On",
+                    color = Color(0xFF4CAF50),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        } else {
+            OutlinedButton(onClick = onRequest) {
+                Text("Allow")
+            }
+        }
     }
 }

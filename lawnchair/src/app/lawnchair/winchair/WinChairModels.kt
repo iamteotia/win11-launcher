@@ -34,6 +34,12 @@ enum class TileKind {
     WIDGET,
     CLOCK,
     DEVICE_STATUS,
+    PHOTOS,
+    CONTACTS,
+    CALENDAR,
+    MEDIA,
+    STORAGE,
+    FLASHLIGHT,
 }
 
 @Serializable
@@ -75,7 +81,8 @@ data class WinChairSettings(
     val showStartHeader: Boolean = true,
     val showNotificationBadges: Boolean = true,
     val showLiveTileSnippets: Boolean = true,
-    val liveRefreshIntervalSeconds: Int = 60,
+    val autoLiveContentForApps: Boolean = true,
+    val liveRefreshIntervalSeconds: Int = 10,
     val showAppListAlphabetBadges: Boolean = true,
     val showRecentAppsSection: Boolean = true,
     val showHiddenAppsInAppList: Boolean = false,
@@ -132,16 +139,60 @@ data class PackageNotificationSummary(
     val latestPostTime: Long,
 )
 
+data class LivePhotoItem(
+    val id: Long,
+    val uriString: String,
+    val thumbnail: Bitmap,
+)
+
+data class LiveContactItem(
+    val id: Long,
+    val displayName: String,
+    val initials: String,
+    val colorArgb: Long,
+    val photoBitmap: Bitmap?,
+    val lookupUri: String?,
+)
+
+data class LiveCalendarEvent(
+    val id: Long,
+    val title: String,
+    val timeLabel: String,
+    val colorArgb: Long,
+    val isAllDay: Boolean,
+)
+
+data class LiveMediaInfo(
+    val packageName: String,
+    val title: String,
+    val artist: String?,
+    val albumArt: Bitmap?,
+    val isPlaying: Boolean,
+)
+
+data class LiveContentSnapshot(
+    val photos: List<LivePhotoItem> = emptyList(),
+    val contacts: List<LiveContactItem> = emptyList(),
+    val events: List<LiveCalendarEvent> = emptyList(),
+    val hasPhotosPermission: Boolean = false,
+    val hasContactsPermission: Boolean = false,
+    val hasCalendarPermission: Boolean = false,
+)
+
 data class DeviceLiveStatus(
     val timeText: String = "12:00",
     val amPmText: String = "",
     val dayOfWeek: String = "Monday",
+    val dayShort: String = "MON",
+    val dayNumber: String = "1",
     val dateText: String = "Jan 1",
     val batteryPercent: Int = -1,
     val isCharging: Boolean = false,
     val batteryTempC: Float? = null,
     val ramUsedPercent: Int = -1,
     val ramSummary: String = "",
+    val storageUsedPercent: Int = -1,
+    val storageSummary: String = "",
     val refreshRateHz: Int = 0,
     val nextAlarmText: String? = null,
     val tickCount: Long = 0L,

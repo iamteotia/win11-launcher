@@ -146,12 +146,25 @@ class WinChairStore private constructor(context: Context) {
         return tile
     }
 
-    fun addBuiltInTile(kind: TileKind, size: TileSize = if (kind == TileKind.CLOCK) TileSize.WIDE else TileSize.MEDIUM) {
+    fun addBuiltInTile(
+        kind: TileKind,
+        size: TileSize = when (kind) {
+            TileKind.CLOCK, TileKind.PHOTOS, TileKind.MEDIA -> TileSize.WIDE
+            TileKind.FLASHLIGHT -> TileSize.SMALL
+            else -> TileSize.MEDIUM
+        },
+    ) {
         val nextOrder = (_tiles.value.maxOfOrNull { it.order } ?: -1) + 1
-        val label = when (kind) {
-            TileKind.CLOCK -> "Clock & Date"
-            TileKind.DEVICE_STATUS -> "Device Status"
-            else -> null
+        val (label, accent) = when (kind) {
+            TileKind.CLOCK -> "Clock & Date" to null
+            TileKind.DEVICE_STATUS -> "Device Status" to 0xFF2B2D31L
+            TileKind.PHOTOS -> "Photos" to 0xFF0078D4L
+            TileKind.CONTACTS -> "People" to 0xFF008A8CL
+            TileKind.CALENDAR -> "Calendar" to 0xFF0050EFL
+            TileKind.MEDIA -> "Now Playing" to 0xFF60A917L
+            TileKind.STORAGE -> "Storage" to 0xFF546E7AL
+            TileKind.FLASHLIGHT -> "Flashlight" to 0xFF2B2D31L
+            else -> null to null
         }
         val tile = WinChairTile(
             id = UUID.randomUUID().toString(),
@@ -159,6 +172,7 @@ class WinChairStore private constructor(context: Context) {
             customLabel = label,
             size = size,
             order = nextOrder,
+            accentColorArgb = accent,
             showLiveContent = true,
             pinnedAtMs = System.currentTimeMillis(),
         )

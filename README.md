@@ -38,7 +38,8 @@
 - **Acrylic / Fluent material styling**: translucent tinted tiles with specular border highlight and subtle glass sheen, adjustable opacity, corner radius (`0dp` Metro to `16dp` Fluent), tile spacing, frosted pager indicator pill, and pure OLED black backdrop option.
 - **Accent color picker**: curated Metro/Fluent presets (including **Nothing Red**), **Wallpaper-derived** accent colors, or **System** Material You colors.
 - **Live Tile states**:
-  - **Built-in Live Tiles**: Clock & Date (`4×2` / `2×2` / `1×1`) and Device Status (battery %, horizontal gauge bar, charging state, temperature, live RAM %, and display refresh rate such as `120Hz`).
+  - **8 Built-in Live Tiles**: **Clock & Date** (live time, date & next alarm), **Photos** (cycles recent gallery photos), **People / Contacts** (animated photo/initials mosaic), **Calendar & Agenda** (today's date + upcoming events), **Now Playing** (album art, track & artist from active media sessions), **Device Status** (dual Battery & RAM gauges, charging state, temperature, refresh rate, and free storage), **Storage** (used/free space gauge), and **Flashlight** (live one-tap torch toggle).
+  - **Auto-animated pinned app tiles**: existing pinned Photos/Gallery, Calendar, Contacts, and active Music tiles automatically display live content (toggleable in **WinChair Settings**).
   - **Notification badge counts & live snippets** via Lawnchair's `NotificationListenerService` bridge (gracefully falls back when permission is not granted).
   - **Battery-friendly refresh**: lifecycle-aware ticker pauses automatically when the launcher is not resumed; zero polling wakelocks.
 - **Embedded Android widgets**: host standard Android `AppWidgetHostView` widgets inside Fluent tile containers.
@@ -105,9 +106,10 @@ build/outputs/apk/lawnWithQuickstepGithub/debug/WinChair.*.github.debug.apk
 1. Download `winchair-debug-universal.apk` from the [`latest` release](https://github.com/iamteotia/win11-launcher/releases/tag/latest) and install via `adb install` (or enable **Install unknown apps** if installing on-device).
 2. Open **WinChair** and set it as your default home app:
    - **Settings → Apps → Default apps → Home app → WinChair (Debug)** (or **WinChair Settings → Default home app**).
-3. *(Optional)* Enable **Notification Access** for Live Tile badges and notification snippets:
-   - Go to **WinChair Settings → WinChair Live Tiles → Enable Notification Access**.
-   - **Android 13–15 / Nothing OS sideload tip:** If the toggle is greyed out with *"Restricted setting"*, open **Settings → Apps → WinChair (Debug) → ⋮ (top right) → Allow restricted settings**, then return and enable Notification Access.
+3. *(Optional)* Enable **Live Tile Sources & Permissions** in **WinChair Settings → WinChair Live Tiles**:
+   - **Photos**, **People / Contacts**, and **Calendar & Agenda** runtime permissions power real gallery photos, the People Hub mosaic, and upcoming events (also promptable directly by tapping a tile).
+   - **Notification Access** enables badge counts, live message snippets, and **Now Playing** media album art.
+   - **Android 13–15 / Nothing OS sideload tip:** If Notification Access is greyed out with *"Restricted setting"*, open **Settings → Apps → WinChair (Debug) → ⋮ (top right) → Allow restricted settings**, then return and enable it.
 4. *(Optional)* Switch back to the classic Lawnchair workspace anytime via **WinChair Settings → WinChair Live Tiles → Enable Windows 10/11 Start screen**.
 
 ---

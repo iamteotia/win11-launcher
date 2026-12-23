@@ -42,6 +42,7 @@ class WinChairHostController(
 ) {
     private val store = WinChairStore.getInstance(launcher)
     private val repository = WinChairAppsRepository(launcher)
+    private val liveContentProvider = WinChairLiveContentProvider(launcher)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var composeView: ComposeView? = null
@@ -90,6 +91,7 @@ class WinChairHostController(
         if (attached) return
         val dragLayer = launcher.dragLayer ?: return
         repository.start()
+        liveContentProvider.start()
 
         val view = ComposeView(launcher).apply {
             id = View.generateViewId()
@@ -115,6 +117,7 @@ class WinChairHostController(
                                 launcher = launcher,
                                 store = store,
                                 repository = repository,
+                                liveContentProvider = liveContentProvider,
                                 pagerState = pagerState,
                                 editMode = editMode,
                                 onEditModeChange = { editMode = it },
@@ -123,6 +126,11 @@ class WinChairHostController(
                                 onPickWidget = { launchWidgetPicker() },
                                 onRemoveWidgetId = { id ->
                                     runCatching { launcher.appWidgetHolder.deleteAppWidgetId(id) }
+                                },
+                                onRequestPermissions = { perms ->
+                                    runCatching {
+                                        launcher.requestPermissions(perms, REQUEST_LIVE_PERMISSIONS)
+                                    }
                                 },
                                 onOpenSettings = {
                                     launcher.startActivity(PreferenceActivity.createIntent(launcher, Root))
@@ -182,7 +190,14 @@ class WinChairHostController(
     fun onResume() {
         if (!attached) return
         repository.refreshApps()
+        liveContentProvider.refreshAll()
         updateOverlayVisibilityForState(launcher.stateManager.state)
+    }
+
+    fun onRequestPermissionsResult(requestCode: Int) {
+        if (requestCode == REQUEST_LIVE_PERMISSIONS) {
+            liveContentProvider.refreshAll(force = true)
+        }
     }
 
     fun destroy() {
@@ -194,6 +209,7 @@ class WinChairHostController(
         containerView?.let { (it.parent as? ViewGroup)?.removeView(it) }
         containerView = null
         composeView = null
+        liveContentProvider.stop()
         repository.stop()
         scope.cancel()
         attached = false
@@ -325,5 +341,6 @@ class WinChairHostController(
     companion object {
         private const val REQUEST_PICK_APPWIDGET = 0x7701
         private const val REQUEST_CREATE_APPWIDGET = 0x7702
+        private const val REQUEST_LIVE_PERMISSIONS = 0x7703
     }
 }
