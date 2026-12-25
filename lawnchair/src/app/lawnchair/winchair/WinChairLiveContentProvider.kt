@@ -325,18 +325,31 @@ class WinChairLiveContentProvider(
 
     private fun recordLastPlayed(info: LiveMediaInfo) {
         if (info.title.isBlank()) return
+        val prev = lastPlayedMap[info.packageName]
+        val changed = prev == null ||
+            prev.title != info.title ||
+            prev.artist != info.artist ||
+            prev.album != info.album ||
+            prev.durationMs != info.durationMs
         val cached = info.copy(
-            albumArt = info.albumArt ?: lastPlayedMap[info.packageName]?.albumArt,
+            albumArt = info.albumArt ?: prev?.albumArt,
             isPlaying = false,
             isLastPlayed = true,
-            updatedAtMs = System.currentTimeMillis(),
+            updatedAtMs = if (changed) System.currentTimeMillis() else prev.updatedAtMs,
         )
         lastPlayedMap[info.packageName] = cached
         if (lastPlayedMap.size > 8) {
             val oldest = lastPlayedMap.entries.minByOrNull { it.value.updatedAtMs }?.key
             if (oldest != null) lastPlayedMap.remove(oldest)
         }
-        persistLastPlayedCache()
+        if (changed) {
+            val snapshotList = lastPlayedMap.values
+                .sortedByDescending { it.updatedAtMs }
+                .take(6)
+            scope.launch(Dispatchers.IO) {
+                persistLastPlayedCache(snapshotList)
+            }
+        }
     }
 
     private fun publishMergedMedia() {
@@ -389,25 +402,22 @@ class WinChairLiveContentProvider(
         }
     }
 
-    private fun persistLastPlayedCache() {
+    private fun persistLastPlayedCache(items: List<LiveMediaInfo>) {
         runCatching {
             val arr = JSONArray()
-            lastPlayedMap.values
-                .sortedByDescending { it.updatedAtMs }
-                .take(6)
-                .forEach { info ->
-                    arr.put(
-                        JSONObject().apply {
-                            put("packageName", info.packageName)
-                            put("title", info.title)
-                            put("artist", info.artist ?: "")
-                            put("album", info.album ?: "")
-                            put("positionMs", info.positionMs)
-                            put("durationMs", info.durationMs)
-                            put("updatedAtMs", info.updatedAtMs)
-                        },
-                    )
-                }
+            items.forEach { info ->
+                arr.put(
+                    JSONObject().apply {
+                        put("packageName", info.packageName)
+                        put("title", info.title)
+                        put("artist", info.artist ?: "")
+                        put("album", info.album ?: "")
+                        put("positionMs", info.positionMs)
+                        put("durationMs", info.durationMs)
+                        put("updatedAtMs", info.updatedAtMs)
+                    },
+                )
+            }
             mediaCachePrefs.edit { putString(KEY_LAST_PLAYED, arr.toString()) }
         }
     }

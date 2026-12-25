@@ -40,6 +40,7 @@ enum class TileKind {
     MEDIA,
     STORAGE,
     FLASHLIGHT,
+    FOLDER,
 }
 
 @Serializable
@@ -63,6 +64,7 @@ data class WinChairTile(
     val appWidgetId: Int = -1,
     val widgetProvider: String? = null,
     val pinnedAtMs: Long = 0L,
+    val folderAppKeys: List<String> = emptyList(),
 )
 
 @Serializable
@@ -78,6 +80,11 @@ data class WinChairSettings(
     val showWallpaperBackdrop: Boolean = true,
     val startBackdropDim: Float = 0.42f,
     val oledBlackWhenOpaque: Boolean = true,
+    val tileWallpaperEnabled: Boolean = false,
+    val tileWallpaperPath: String? = null,
+    val tileWallpaperVersion: Long = 0L,
+    val tileWallpaperTintOpacity: Float = 0.28f,
+    val tileWallpaperParallax: Boolean = true,
     val showStartHeader: Boolean = true,
     val showNotificationBadges: Boolean = true,
     val showLiveTileSnippets: Boolean = true,

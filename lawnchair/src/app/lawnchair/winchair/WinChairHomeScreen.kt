@@ -89,9 +89,11 @@ import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInFull
@@ -117,6 +119,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -128,11 +131,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -155,6 +160,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -179,6 +185,8 @@ fun WinChairHomeScreen(
     onEditModeChange: (Boolean) -> Unit,
     showAlphabetJump: Boolean,
     onShowAlphabetJumpChange: (Boolean) -> Unit,
+    expandedFolderId: String?,
+    onExpandedFolderIdChange: (String?) -> Unit,
     onPickWidget: () -> Unit,
     onRemoveWidgetId: (Int) -> Unit,
     onRequestPermissions: (Array<String>) -> Unit,
@@ -200,6 +208,15 @@ fun WinChairHomeScreen(
     val scope = rememberCoroutineScope()
     val hostContext = LocalContext.current
 
+    var tileWallpaper by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(settings.tileWallpaperEnabled, settings.tileWallpaperPath, settings.tileWallpaperVersion) {
+        tileWallpaper = if (settings.tileWallpaperEnabled) {
+            WinChairTileWallpaper.loadImageBitmap(settings.tileWallpaperPath, settings.tileWallpaperVersion)
+        } else {
+            null
+        }
+    }
+
     LaunchedEffect(liveStatus.tickCount) {
         if (liveStatus.tickCount > 0L && liveStatus.tickCount % 6L == 0L) {
             liveContentProvider.refreshAll()
@@ -209,6 +226,8 @@ fun WinChairHomeScreen(
     val globalAccent = rememberResolvedAccentColor(settings)
 
     var contextMenuApp by remember { mutableStateOf<WinChairAppEntry?>(null) }
+    var folderPickerApp by remember { mutableStateOf<WinChairAppEntry?>(null) }
+    var managingFolderTile by remember { mutableStateOf<WinChairTile?>(null) }
     var editingTile by remember { mutableStateOf<WinChairTile?>(null) }
     var showAppPicker by remember { mutableStateOf(false) }
     var showBuiltInPicker by remember { mutableStateOf(false) }
@@ -221,15 +240,16 @@ fun WinChairHomeScreen(
             .mapNotNull { it.componentKey }
             .toSet()
     }
+    val folderTiles = remember(tiles) {
+        tiles.filter { it.kind == TileKind.FOLDER }.sortedBy { it.order }
+    }
 
-    // Dynamic translucent backdrop so Nothing Phone (1) wallpaper shines through Acrylic tiles,
-    // or pure OLED black when backdrop is disabled.
-    val backdropColor = if (settings.showWallpaperBackdrop) {
-        Color.Black.copy(alpha = settings.startBackdropDim.coerceIn(0f, 0.92f))
-    } else if (settings.oledBlackWhenOpaque) {
-        Color.Black
-    } else {
-        Color(0xFF0C0E12)
+    // Pure AMOLED black background when tile-only wallpaper is active (ideal for Nothing Phone 1 OLED!)
+    val backdropColor = when {
+        settings.tileWallpaperEnabled && tileWallpaper != null -> Color.Black
+        settings.showWallpaperBackdrop -> Color.Black.copy(alpha = settings.startBackdropDim.coerceIn(0f, 0.92f))
+        settings.oledBlackWhenOpaque -> Color.Black
+        else -> Color(0xFF0C0E12)
     }
 
     val safeTopPadding = WindowInsets.statusBars.union(WindowInsets.displayCutout)
@@ -262,6 +282,9 @@ fun WinChairHomeScreen(
                     mediaByPackage = mediaByPackage,
                     hasNotificationAccess = hasNotificationAccess,
                     torchEnabled = torchEnabled,
+                    tileWallpaper = tileWallpaper,
+                    expandedFolderId = expandedFolderId,
+                    onExpandedFolderIdChange = onExpandedFolderIdChange,
                     settings = settings,
                     globalAccent = globalAccent,
                     editMode = editMode,
@@ -271,10 +294,15 @@ fun WinChairHomeScreen(
                     onExitEditMode = { onEditModeChange(false) },
                     onLaunchApp = { repository.launchApp(it) },
                     onLaunchPackage = { repository.launchPackage(it) },
-                    onSwapTiles = { fromId, toId -> store.swapTiles(fromId, toId) },
+                    onCommitTileOrder = { ordered -> store.commitTileOrder(ordered) },
                     onCycleTileSize = { store.cycleTileSize(it) },
                     onEditTile = { editingTile = it },
+                    onManageFolderApps = { folder -> managingFolderTile = folder },
+                    onRemoveAppFromFolder = { folderId, app ->
+                        store.removeAppFromFolder(folderId, app.componentKey)
+                    },
                     onUnpinTile = { tileId ->
+                        if (expandedFolderId == tileId) onExpandedFolderIdChange(null)
                         val removed = store.unpinTile(tileId)
                         if (removed != null && removed.kind == TileKind.WIDGET && removed.appWidgetId > 0) {
                             onRemoveWidgetId(removed.appWidgetId)
@@ -297,6 +325,10 @@ fun WinChairHomeScreen(
                         scope.launch { pagerState.animateScrollToPage(1) }
                     },
                     onAddAppClick = { showAppPicker = true },
+                    onAddFolderClick = {
+                        val created = store.createFolder(label = "Folder")
+                        managingFolderTile = created
+                    },
                     onAddWidgetClick = onPickWidget,
                     onAddBuiltInClick = { showBuiltInPicker = true },
                     onOpenSettings = onOpenSettings,
@@ -397,10 +429,43 @@ fun WinChairHomeScreen(
                 val target = pinnedTile ?: store.pinApp(app)
                 editingTile = target
             },
+            onAddToFolder = {
+                folderPickerApp = app
+            },
             onAppInfo = { repository.openAppInfo(app) },
             onToggleHide = { repository.toggleHidden(app) },
             onUninstall = { repository.uninstallApp(app) },
             onOpenSettings = onOpenWinChairSettings,
+        )
+    }
+
+    folderPickerApp?.let { app ->
+        WinChairChooseFolderDialog(
+            app = app,
+            folders = folderTiles,
+            accentColor = globalAccent,
+            onDismiss = { folderPickerApp = null },
+            onPickFolder = { folder ->
+                store.addAppToFolder(folder.id, app.componentKey)
+            },
+            onCreateNewFolder = { name ->
+                store.createFolder(label = name, initialAppKeys = listOf(app.componentKey))
+            },
+        )
+    }
+
+    managingFolderTile?.let { folder ->
+        val latestFolder = tiles.firstOrNull { it.id == folder.id } ?: folder
+        WinChairFolderAppsDialog(
+            folderTitle = latestFolder.customLabel?.takeIf { it.isNotBlank() } ?: "Folder",
+            apps = apps.filter { !it.isHidden },
+            selectedKeys = latestFolder.folderAppKeys,
+            accentColor = latestFolder.accentColorArgb?.let { Color(it.toInt()) } ?: globalAccent,
+            useMonochrome = settings.monochromeTileIcons,
+            onDismiss = { managingFolderTile = null },
+            onSave = { selected ->
+                store.updateFolderApps(latestFolder.id, selected)
+            },
         )
     }
 
@@ -416,6 +481,7 @@ fun WinChairHomeScreen(
             TileKind.MEDIA -> "Now Playing"
             TileKind.STORAGE -> "Storage"
             TileKind.FLASHLIGHT -> "Flashlight"
+            TileKind.FOLDER -> "Folder"
             TileKind.WIDGET -> tile.customLabel ?: "Widget"
             TileKind.APP -> appForTile?.label ?: tile.packageName ?: "App"
         }
@@ -435,10 +501,16 @@ fun WinChairHomeScreen(
                 store.customizeTile(tile.id, size, label, accent, showLive)
             },
             onUnpin = {
+                if (expandedFolderId == tile.id) onExpandedFolderIdChange(null)
                 val removed = store.unpinTile(tile.id)
                 if (removed != null && removed.kind == TileKind.WIDGET && removed.appWidgetId > 0) {
                     onRemoveWidgetId(removed.appWidgetId)
                 }
+            },
+            onManageFolderApps = if (tile.kind == TileKind.FOLDER) {
+                { managingFolderTile = tile }
+            } else {
+                null
             },
         )
     }
@@ -515,6 +587,9 @@ private fun StartLiveTilePage(
     mediaByPackage: Map<String, LiveMediaInfo>,
     hasNotificationAccess: Boolean,
     torchEnabled: Boolean,
+    tileWallpaper: ImageBitmap?,
+    expandedFolderId: String?,
+    onExpandedFolderIdChange: (String?) -> Unit,
     settings: WinChairSettings,
     globalAccent: Color,
     editMode: Boolean,
@@ -524,9 +599,11 @@ private fun StartLiveTilePage(
     onExitEditMode: () -> Unit,
     onLaunchApp: (WinChairAppEntry) -> Unit,
     onLaunchPackage: (String) -> Unit,
-    onSwapTiles: (String, String) -> Unit,
+    onCommitTileOrder: (List<WinChairTile>) -> Unit,
     onCycleTileSize: (String) -> Unit,
     onEditTile: (WinChairTile) -> Unit,
+    onManageFolderApps: (WinChairTile) -> Unit,
+    onRemoveAppFromFolder: (String, WinChairAppEntry) -> Unit,
     onUnpinTile: (String) -> Unit,
     onToggleFlashlight: () -> Unit,
     onRequestPermissions: (Array<String>) -> Unit,
@@ -538,6 +615,7 @@ private fun StartLiveTilePage(
     onOpenAllApps: () -> Unit,
     onOpenSearch: () -> Unit,
     onAddAppClick: () -> Unit,
+    onAddFolderClick: () -> Unit,
     onAddWidgetClick: () -> Unit,
     onAddBuiltInClick: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -548,24 +626,66 @@ private fun StartLiveTilePage(
     val haptic = LocalHapticFeedback.current
     val gap = settings.tileGapDp.dp
     val sidePadding = 12.dp
+    val sidePaddingPx = with(density) { sidePadding.toPx() }
+    val gapPx = with(density) { gap.toPx() }
+    val topInsetPx = with(density) { (topPadding + 10.dp).toPx() }
     val columns = settings.columns.coerceIn(4, 6)
-    val packed = remember(tiles, columns) {
-        WinChairTileGridEngine.pack(tiles, columns)
-    }
 
+    // In-memory drag preview prevents SharedPreferences/JSON thrashing & UI hangs during drag!
     var draggingTileId by remember { mutableStateOf<String?>(null) }
-    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var dragPreviewTiles by remember { mutableStateOf<List<WinChairTile>?>(null) }
+    var dragStartBaseX by remember { mutableFloatStateOf(0f) }
+    var dragStartBaseY by remember { mutableFloatStateOf(0f) }
+    var rawDragTotal by remember { mutableStateOf(Offset.Zero) }
+    var lastSwapTargetId by remember { mutableStateOf<String?>(null) }
+    var lastSwapTimeMs by remember { mutableLongStateOf(0L) }
+
     var unitPxCached by remember { mutableFloatStateOf(0f) }
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
+    var drawerHeightPx by remember { mutableFloatStateOf(0f) }
+    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
+    var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+
+    val activeTiles = dragPreviewTiles ?: tiles
+    val packed = remember(activeTiles, columns) {
+        WinChairTileGridEngine.pack(activeTiles, columns)
+    }
+
+    // Hoist lowercase media package set once per update instead of recomputing per tile.
+    val mediaPackagesLower = remember(mediaByPackage) {
+        mediaByPackage.keys.map { it.lowercase() }.toSet()
+    }
+
+    fun resetDragState(commit: Boolean) {
+        val pending = dragPreviewTiles
+        val wasDragging = draggingTileId != null
+        draggingTileId = null
+        dragPreviewTiles = null
+        rawDragTotal = Offset.Zero
+        lastSwapTargetId = null
+        lastSwapTimeMs = 0L
+        if (commit && wasDragging && pending != null) {
+            onCommitTileOrder(pending)
+        }
+    }
+
+    // Guarantee drag state can NEVER stay stuck when exiting Edit Mode or reloading tiles.
+    LaunchedEffect(editMode) {
+        if (!editMode) {
+            resetDragState(commit = false)
+        } else {
+            onExpandedFolderIdChange(null)
+        }
+    }
 
     LaunchedEffect(scrollState.isScrollInProgress) {
         onScrollingChange(scrollState.isScrollInProgress)
     }
 
     // Gentle row-snap settle relative to the Start header so snapping never clips the header.
-    LaunchedEffect(scrollState.isScrollInProgress, unitPxCached, headerHeightPx, draggingTileId) {
-        if (!scrollState.isScrollInProgress && draggingTileId == null && unitPxCached > 0f) {
-            val rowStep = unitPxCached + with(density) { gap.toPx() }
+    LaunchedEffect(scrollState.isScrollInProgress, unitPxCached, headerHeightPx, draggingTileId, expandedFolderId) {
+        if (!scrollState.isScrollInProgress && draggingTileId == null && expandedFolderId == null && unitPxCached > 0f) {
+            val rowStep = unitPxCached + gapPx
             if (rowStep > 1f && scrollState.value > 0 && scrollState.value < scrollState.maxValue) {
                 val anchor = if (settings.showStartHeader) headerHeightPx else 0f
                 val nearest = if (scrollState.value < anchor * 0.65f) {
@@ -585,13 +705,41 @@ private fun StartLiveTilePage(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val expandedPlacement = remember(packed, expandedFolderId, editMode) {
+        if (editMode || expandedFolderId == null) {
+            null
+        } else {
+            packed.placements.firstOrNull { it.tile.id == expandedFolderId && it.tile.kind == TileKind.FOLDER }
+        }
+    }
+    val expandedBottomRow = expandedPlacement?.let { it.row + it.spanY }
+    val drawerSpacerPx by animateFloatAsState(
+        targetValue = if (expandedPlacement != null && drawerHeightPx > 0f) drawerHeightPx + gapPx else 0f,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+        label = "folderDrawerSpacer",
+    )
+
+    // Keep drag state safe with rememberUpdatedState so pointerInput never restarts mid-drag!
+    val currentPlacements by rememberUpdatedState(packed.placements)
+    val currentActiveTiles by rememberUpdatedState(activeTiles)
+    val currentHeaderHeightPx by rememberUpdatedState(if (settings.showStartHeader) headerHeightPx else 0f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged {
+                viewportWidthPx = it.width.toFloat()
+                viewportHeightPx = it.height.toFloat()
+            },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(editMode) {
+                .pointerInput(editMode, expandedFolderId) {
                     if (editMode) {
                         detectTapGestures(onTap = { onExitEditMode() })
+                    } else if (expandedFolderId != null) {
+                        detectTapGestures(onTap = { onExpandedFolderIdChange(null) })
                     }
                 }
                 .verticalScroll(scrollState, enabled = draggingTileId == null)
@@ -627,14 +775,12 @@ private fun StartLiveTilePage(
                 )
             } else {
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val gapPx = with(density) { gap.toPx() }
                     val maxWidthPx = with(density) { maxWidth.toPx() }
                     val unitPx = ((maxWidthPx - gapPx * (columns - 1)) / columns).coerceAtLeast(36f)
                     unitPxCached = unitPx
                     val stepPx = unitPx + gapPx
-                    val totalHeightDp = with(density) {
-                        (packed.totalRows * unitPx + (packed.totalRows - 1).coerceAtLeast(0) * gapPx).toDp()
-                    }
+                    val gridBaseHeightPx = packed.totalRows * unitPx + (packed.totalRows - 1).coerceAtLeast(0) * gapPx
+                    val totalHeightDp = with(density) { (gridBaseHeightPx + drawerSpacerPx).toDp() }
 
                     Box(
                         modifier = Modifier
@@ -643,232 +789,344 @@ private fun StartLiveTilePage(
                     ) {
                         packed.placements.forEach { placement ->
                             val tile = placement.tile
-                            val isDragging = draggingTileId == tile.id
-                            val baseX = placement.column * stepPx
-                            val baseY = placement.row * stepPx
-                            val tileW = with(density) { (placement.spanX * unitPx + (placement.spanX - 1) * gapPx).toDp() }
-                            val tileH = with(density) { (placement.spanY * unitPx + (placement.spanY - 1) * gapPx).toDp() }
+                            // CRITICAL: key(tile.id) prevents Compose from destroying/re-binding
+                            // pointerInput when tile list order changes during drag-to-reorder!
+                            key(tile.id) {
+                                val isDragging = draggingTileId == tile.id
+                                val baseX = placement.column * stepPx
+                                val shiftForFolder = if (expandedBottomRow != null && placement.row >= expandedBottomRow) {
+                                    drawerSpacerPx
+                                } else {
+                                    0f
+                                }
+                                val baseY = placement.row * stepPx + shiftForFolder
+                                val tileW = with(density) { (placement.spanX * unitPx + (placement.spanX - 1) * gapPx).toDp() }
+                                val tileH = with(density) { (placement.spanY * unitPx + (placement.spanY - 1) * gapPx).toDp() }
 
-                            val animatedX by animateFloatAsState(
-                                targetValue = baseX,
-                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                label = "tileX_${tile.id}",
-                            )
-                            val animatedY by animateFloatAsState(
-                                targetValue = baseY,
-                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                label = "tileY_${tile.id}",
-                            )
-                            val scale by animateFloatAsState(
-                                targetValue = when {
-                                    isDragging -> 1.04f
-                                    editMode -> 0.965f
-                                    else -> 1f
-                                },
-                                label = "tileScale_${tile.id}",
-                            )
-
-                            val appEntry = tile.componentKey?.let { appsByKey[it] }
-                            val notifSummary = tile.packageName?.let { notifications[it] }
-
-                            val currentPlacements by rememberUpdatedState(packed.placements)
-                            val currentPlacement by rememberUpdatedState(placement)
-                            val currentBaseX by rememberUpdatedState(baseX)
-                            val currentBaseY by rememberUpdatedState(baseY)
-
-                            Box(
-                                modifier = Modifier
-                                    .offset {
-                                        if (isDragging) {
-                                            IntOffset(
-                                                (baseX + dragOffset.x).roundToInt(),
-                                                (baseY + dragOffset.y).roundToInt(),
-                                            )
-                                        } else {
-                                            IntOffset(animatedX.roundToInt(), animatedY.roundToInt())
-                                        }
-                                    }
-                                    .zIndex(if (isDragging) 20f else 1f)
-                                    .width(tileW)
-                                    .height(tileH)
-                                    .graphicsLayer {
-                                        scaleX = scale
-                                        scaleY = scale
-                                        alpha = if (isDragging) 0.92f else 1f
-                                    }
-                                    .pointerInput(editMode, tile.id) {
-                                        if (!editMode) return@pointerInput
-                                        detectDragGestures(
-                                            onDragStart = {
-                                                draggingTileId = tile.id
-                                                dragOffset = Offset.Zero
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            onDragEnd = {
-                                                draggingTileId = null
-                                                dragOffset = Offset.Zero
-                                            },
-                                            onDragCancel = {
-                                                draggingTileId = null
-                                                dragOffset = Offset.Zero
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                dragOffset += dragAmount
-                                                val p = currentPlacement
-                                                val placementsNow = currentPlacements
-                                                val centerX = currentBaseX + dragOffset.x + (p.spanX * unitPx) / 2f
-                                                val centerY = currentBaseY + dragOffset.y + (p.spanY * unitPx) / 2f
-                                                val target = placementsNow.firstOrNull { other ->
-                                                    if (other.tile.id == tile.id) return@firstOrNull false
-                                                    val ox = other.column * stepPx
-                                                    val oy = other.row * stepPx
-                                                    val ow = other.spanX * unitPx + (other.spanX - 1) * gapPx
-                                                    val oh = other.spanY * unitPx + (other.spanY - 1) * gapPx
-                                                    centerX in ox..(ox + ow) && centerY in oy..(oy + oh)
-                                                }
-                                                if (target != null) {
-                                                    dragOffset -= Offset(
-                                                        (target.column - p.column) * stepPx,
-                                                        (target.row - p.row) * stepPx,
-                                                    )
-                                                    onSwapTiles(tile.id, target.tile.id)
-                                                }
-                                            },
-                                        )
+                                val animatedX by animateFloatAsState(
+                                    targetValue = baseX,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    label = "tileX_${tile.id}",
+                                )
+                                val animatedY by animateFloatAsState(
+                                    targetValue = baseY,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    label = "tileY_${tile.id}",
+                                )
+                                val scale by animateFloatAsState(
+                                    targetValue = when {
+                                        isDragging -> 1.045f
+                                        editMode -> 0.965f
+                                        else -> 1f
                                     },
-                            ) {
-                                LiveTileCard(
-                                    launcher = launcher,
-                                    tile = tile,
-                                    appEntry = appEntry,
-                                    notifSummary = notifSummary,
-                                    liveStatus = liveStatus,
-                                    liveSnapshot = liveSnapshot,
-                                    liveMedia = liveMedia,
-                                    mediaByPackage = mediaByPackage,
-                                    hasNotificationAccess = hasNotificationAccess,
-                                    torchEnabled = torchEnabled,
-                                    tileWidthDp = tileW,
-                                    tileHeightDp = tileH,
-                                    settings = settings,
-                                    globalAccent = globalAccent,
-                                    editMode = editMode,
-                                    onClick = {
-                                        if (editMode) {
-                                            onEditTile(tile)
-                                        } else {
-                                            when (tile.kind) {
-                                                TileKind.APP -> {
-                                                    if (appEntry != null) {
-                                                        onLaunchApp(appEntry)
-                                                    } else if (tile.packageName != null) {
-                                                        onLaunchPackage(tile.packageName)
-                                                    }
-                                                }
-                                                TileKind.CLOCK -> {
-                                                    val opened = runCatching {
-                                                        launcher.startActivity(
-                                                            Intent(AlarmClock.ACTION_SHOW_ALARMS)
-                                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                        )
-                                                    }.isSuccess
-                                                    if (!opened) {
-                                                        onLaunchPackage("com.google.android.deskclock")
-                                                    }
-                                                }
-                                                TileKind.DEVICE_STATUS -> onOpenSettings()
-                                                TileKind.PHOTOS -> {
-                                                    if (!liveSnapshot.hasPhotosPermission) {
-                                                        onRequestPermissions(WinChairLiveContentProvider.photosPermissions())
-                                                    } else {
-                                                        val opened = runCatching {
-                                                            launcher.startActivity(
-                                                                Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-                                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                            )
-                                                        }.isSuccess
-                                                        if (!opened) {
-                                                            onLaunchPackage("com.google.android.apps.photos")
-                                                        }
-                                                    }
-                                                }
-                                                TileKind.CONTACTS -> {
-                                                    if (!liveSnapshot.hasContactsPermission) {
-                                                        onRequestPermissions(arrayOf(android.Manifest.permission.READ_CONTACTS))
-                                                    } else {
-                                                        val opened = runCatching {
-                                                            launcher.startActivity(
-                                                                Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
-                                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                            )
-                                                        }.isSuccess
-                                                        if (!opened) {
-                                                            onLaunchPackage("com.google.android.contacts")
-                                                        }
-                                                    }
-                                                }
-                                                TileKind.CALENDAR -> {
-                                                    if (!liveSnapshot.hasCalendarPermission) {
-                                                        onRequestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR))
-                                                    } else {
-                                                        val timeUri = CalendarContract.CONTENT_URI.buildUpon()
-                                                            .appendPath("time")
-                                                            .build()
-                                                        val opened = runCatching {
-                                                            launcher.startActivity(
-                                                                Intent(Intent.ACTION_VIEW, timeUri)
-                                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                            )
-                                                        }.isSuccess
-                                                        if (!opened) {
-                                                            onLaunchPackage("com.google.android.calendar")
-                                                        }
-                                                    }
-                                                }
-                                                TileKind.MEDIA -> {
-                                                    if (liveMedia != null) {
-                                                        onLaunchPackage(liveMedia.packageName)
-                                                    } else {
-                                                        runCatching {
-                                                            launcher.startActivity(
-                                                                Intent.makeMainSelectorActivity(
-                                                                    Intent.ACTION_MAIN,
-                                                                    Intent.CATEGORY_APP_MUSIC,
-                                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                TileKind.STORAGE -> {
-                                                    val opened = runCatching {
-                                                        launcher.startActivity(
-                                                            Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
-                                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                        )
-                                                    }.isSuccess
-                                                    if (!opened) {
-                                                        onOpenSettings()
-                                                    }
-                                                }
-                                                TileKind.FLASHLIGHT -> onToggleFlashlight()
-                                                TileKind.WIDGET -> Unit
+                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+                                    label = "tileScale_${tile.id}",
+                                )
+
+                                val appEntry = tile.componentKey?.let { appsByKey[it] }
+                                val folderApps = remember(tile.kind, tile.folderAppKeys, appsByKey) {
+                                    if (tile.kind == TileKind.FOLDER) {
+                                        tile.folderAppKeys.mapNotNull { key -> appsByKey[key] }
+                                    } else {
+                                        emptyList()
+                                    }
+                                }
+                                val folderBadgeCount = remember(folderApps, notifications) {
+                                    folderApps.sumOf { notifications[it.packageName]?.count ?: 0 }
+                                }
+                                val notifSummary = tile.packageName?.let { notifications[it] }
+
+                                val latestBaseX by rememberUpdatedState(baseX)
+                                val latestBaseY by rememberUpdatedState(baseY)
+
+                                Box(
+                                    modifier = Modifier
+                                        .offset {
+                                            if (isDragging) {
+                                                IntOffset(
+                                                    (dragStartBaseX + rawDragTotal.x).roundToInt(),
+                                                    (dragStartBaseY + rawDragTotal.y).roundToInt(),
+                                                )
+                                            } else {
+                                                IntOffset(animatedX.roundToInt(), animatedY.roundToInt())
                                             }
                                         }
+                                        .zIndex(if (isDragging) 30f else 1f)
+                                        .width(tileW)
+                                        .height(tileH)
+                                        .graphicsLayer {
+                                            scaleX = scale
+                                            scaleY = scale
+                                            alpha = if (isDragging) 0.94f else 1f
+                                        }
+                                        .pointerInput(editMode, tile.id, unitPx, gapPx) {
+                                            if (!editMode) return@pointerInput
+                                            try {
+                                                detectDragGestures(
+                                                    onDragStart = {
+                                                        draggingTileId = tile.id
+                                                        dragPreviewTiles = currentActiveTiles
+                                                        dragStartBaseX = latestBaseX
+                                                        dragStartBaseY = latestBaseY
+                                                        rawDragTotal = Offset.Zero
+                                                        lastSwapTargetId = null
+                                                        lastSwapTimeMs = 0L
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    },
+                                                    onDragEnd = {
+                                                        resetDragState(commit = true)
+                                                    },
+                                                    onDragCancel = {
+                                                        resetDragState(commit = false)
+                                                    },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        rawDragTotal += dragAmount
+                                                        val now = System.currentTimeMillis()
+                                                        if (now - lastSwapTimeMs < 150L) return@detectDragGestures
+
+                                                        val p = currentPlacements.firstOrNull { it.tile.id == tile.id }
+                                                            ?: return@detectDragGestures
+                                                        val step = unitPx + gapPx
+                                                        val dragW = p.spanX * unitPx + (p.spanX - 1) * gapPx
+                                                        val dragH = p.spanY * unitPx + (p.spanY - 1) * gapPx
+                                                        val centerX = dragStartBaseX + rawDragTotal.x + dragW / 2f
+                                                        val centerY = dragStartBaseY + rawDragTotal.y + dragH / 2f
+
+                                                        val target = currentPlacements.firstOrNull { other ->
+                                                            if (other.tile.id == tile.id) return@firstOrNull false
+                                                            val ox = other.column * step
+                                                            val oy = other.row * step
+                                                            val ow = other.spanX * unitPx + (other.spanX - 1) * gapPx
+                                                            val oh = other.spanY * unitPx + (other.spanY - 1) * gapPx
+                                                            centerX in ox..(ox + ow) && centerY in oy..(oy + oh)
+                                                        }
+
+                                                        if (target != null && target.tile.id != lastSwapTargetId) {
+                                                            val list = (dragPreviewTiles ?: currentActiveTiles)
+                                                                .sortedBy { it.order }
+                                                                .toMutableList()
+                                                            val fromIdx = list.indexOfFirst { it.id == tile.id }
+                                                            val toIdx = list.indexOfFirst { it.id == target.tile.id }
+                                                            if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+                                                                val moved = list.removeAt(fromIdx)
+                                                                list.add(toIdx, moved)
+                                                                dragPreviewTiles = list.mapIndexed { idx, t -> t.copy(order = idx) }
+                                                                lastSwapTargetId = target.tile.id
+                                                                lastSwapTimeMs = now
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            }
+                                                        } else if (target == null) {
+                                                            lastSwapTargetId = null
+                                                        }
+                                                    },
+                                                )
+                                            } finally {
+                                                if (draggingTileId == tile.id) {
+                                                    resetDragState(commit = false)
+                                                }
+                                            }
+                                        },
+                                ) {
+                                    LiveTileCard(
+                                        launcher = launcher,
+                                        tile = tile,
+                                        appEntry = appEntry,
+                                        folderApps = folderApps,
+                                        folderBadgeCount = folderBadgeCount,
+                                        notifSummary = notifSummary,
+                                        liveStatus = liveStatus,
+                                        liveSnapshot = liveSnapshot,
+                                        liveMedia = liveMedia,
+                                        mediaByPackage = mediaByPackage,
+                                        mediaPackagesLower = mediaPackagesLower,
+                                        hasNotificationAccess = hasNotificationAccess,
+                                        torchEnabled = torchEnabled,
+                                        tileWidthDp = tileW,
+                                        tileHeightDp = tileH,
+                                        tileWallpaper = tileWallpaper,
+                                        tileOriginXProvider = {
+                                            sidePaddingPx + if (isDragging) dragStartBaseX + rawDragTotal.x else animatedX
+                                        },
+                                        tileOriginYProvider = {
+                                            topInsetPx + currentHeaderHeightPx + if (isDragging) dragStartBaseY + rawDragTotal.y else animatedY
+                                        },
+                                        scrollYProvider = { scrollState.value },
+                                        viewportWidthPx = viewportWidthPx,
+                                        viewportHeightPx = viewportHeightPx,
+                                        isExpandedFolder = expandedFolderId == tile.id,
+                                        settings = settings,
+                                        globalAccent = globalAccent,
+                                        editMode = editMode,
+                                        onClick = {
+                                            if (editMode) {
+                                                onEditTile(tile)
+                                            } else {
+                                                when (tile.kind) {
+                                                    TileKind.FOLDER -> {
+                                                        val next = if (expandedFolderId == tile.id) null else tile.id
+                                                        onExpandedFolderIdChange(next)
+                                                    }
+                                                    TileKind.APP -> {
+                                                        onExpandedFolderIdChange(null)
+                                                        if (appEntry != null) {
+                                                            onLaunchApp(appEntry)
+                                                        } else if (tile.packageName != null) {
+                                                            onLaunchPackage(tile.packageName)
+                                                        }
+                                                    }
+                                                    TileKind.CLOCK -> {
+                                                        onExpandedFolderIdChange(null)
+                                                        val opened = runCatching {
+                                                            launcher.startActivity(
+                                                                Intent(AlarmClock.ACTION_SHOW_ALARMS)
+                                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                            )
+                                                        }.isSuccess
+                                                        if (!opened) {
+                                                            onLaunchPackage("com.google.android.deskclock")
+                                                        }
+                                                    }
+                                                    TileKind.DEVICE_STATUS -> {
+                                                        onExpandedFolderIdChange(null)
+                                                        onOpenSettings()
+                                                    }
+                                                    TileKind.PHOTOS -> {
+                                                        onExpandedFolderIdChange(null)
+                                                        if (!liveSnapshot.hasPhotosPermission) {
+                                                            onRequestPermissions(WinChairLiveContentProvider.photosPermissions())
+                                                        } else {
+                                                            val opened = runCatching {
+                                                                launcher.startActivity(
+                                                                    Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                                )
+                                                            }.isSuccess
+                                                            if (!opened) {
+                                                                onLaunchPackage("com.google.android.apps.photos")
+                                                            }
+                                                        }
+                                                    }
+                                                    TileKind.CONTACTS -> {
+                                                        onExpandedFolderIdChange(null)
+                                                        if (!liveSnapshot.hasContactsPermission) {
+                                                            onRequestPermissions(arrayOf(android.Manifest.permission.READ_CONTACTS))
+                                                        } else {
+                                                            val opened = runCatching {
+                                                                launcher.startActivity(
+                                                                    Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI)
+                                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                                )
+                                                            }.isSuccess
+                                                            if (!opened) {
+                                                                onLaunchPackage("com.google.android.contacts")
+                                                            }
+                                                        }
+                                                    }
+                                                    TileKind.CALENDAR -> {
+                                                        onExpandedFolderIdChange(null)
+                                                        if (!liveSnapshot.hasCalendarPermission) {
+                                                            onRequestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR))
+                                                        } else {
+                                                            val timeUri = CalendarContract.CONTENT_URI.buildUpon()
+                                                                .appendPath("time")
+                                                                .build()
+                                                            val opened = runCatching {
+                                                                launcher.startActivity(
+                                                                    Intent(Intent.ACTION_VIEW, timeUri)
+                                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                                )
+                                                            }.isSuccess
+                                                            if (!opened) {
+                                                                onLaunchPackage("com.google.android.calendar")
+                                                            }
+                                                        }
+                                                    }
+                                                    TileKind.MEDIA -> {
+                                                        onExpandedFolderIdChange(null)
+                                                        if (liveMedia != null) {
+                                                            onLaunchPackage(liveMedia.packageName)
+                                                        } else {
+                                                            runCatching {
+                                                                launcher.startActivity(
+                                                                    Intent.makeMainSelectorActivity(
+                                                                        Intent.ACTION_MAIN,
+                                                                        Intent.CATEGORY_APP_MUSIC,
+                                                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    TileKind.STORAGE -> {
+                                                        onExpandedFolderIdChange(null)
+                                                        val opened = runCatching {
+                                                            launcher.startActivity(
+                                                                Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+                                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                            )
+                                                        }.isSuccess
+                                                        if (!opened) {
+                                                            onOpenSettings()
+                                                        }
+                                                    }
+                                                    TileKind.FLASHLIGHT -> onToggleFlashlight()
+                                                    TileKind.WIDGET -> Unit
+                                                }
+                                            }
+                                        },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (!editMode) onEnterEditMode()
+                                        },
+                                        onRequestPermissions = onRequestPermissions,
+                                        onEnableNotificationAccess = onEnableNotificationAccess,
+                                        onMediaPlayPause = onMediaPlayPause,
+                                        onMediaNext = onMediaNext,
+                                        onMediaPrev = onMediaPrev,
+                                        onReplaceWidget = onAddWidgetClick,
+                                        onUnpin = { onUnpinTile(tile.id) },
+                                        onCycleSize = { onCycleTileSize(tile.id) },
+                                        onCustomize = { onEditTile(tile) },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Inline Windows 10 Mobile expanding Live Folder drawer directly under the folder row!
+                        expandedPlacement?.let { fp ->
+                            val folderTile = fp.tile
+                            val folderApps = remember(folderTile.folderAppKeys, appsByKey) {
+                                folderTile.folderAppKeys.mapNotNull { key -> appsByKey[key] }
+                            }
+                            val drawerTopPx = (fp.row + fp.spanY) * stepPx
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(0, drawerTopPx.roundToInt()) }
+                                    .fillMaxWidth()
+                                    .zIndex(15f)
+                                    .onSizeChanged { drawerHeightPx = it.height.toFloat() },
+                            ) {
+                                FolderExpandedDrawer(
+                                    folderTile = folderTile,
+                                    folderApps = folderApps,
+                                    notifications = notifications,
+                                    accentColor = globalAccent,
+                                    cornerRadiusDp = settings.cornerRadiusDp,
+                                    useMonochrome = settings.monochromeTileIcons,
+                                    showBadges = settings.showNotificationBadges,
+                                    onLaunchApp = { app ->
+                                        onExpandedFolderIdChange(null)
+                                        onLaunchApp(app)
                                     },
-                                    onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        if (!editMode) onEnterEditMode()
+                                    onRemoveApp = { app ->
+                                        onRemoveAppFromFolder(folderTile.id, app)
                                     },
-                                    onRequestPermissions = onRequestPermissions,
-                                    onEnableNotificationAccess = onEnableNotificationAccess,
-                                    onMediaPlayPause = onMediaPlayPause,
-                                    onMediaNext = onMediaNext,
-                                    onMediaPrev = onMediaPrev,
-                                    onReplaceWidget = onAddWidgetClick,
-                                    onUnpin = { onUnpinTile(tile.id) },
-                                    onCycleSize = { onCycleTileSize(tile.id) },
-                                    onCustomize = { onEditTile(tile) },
+                                    onAddApps = { onManageFolderApps(folderTile) },
+                                    onCustomizeFolder = {
+                                        onExpandedFolderIdChange(null)
+                                        onEditTile(folderTile)
+                                    },
+                                    onClose = { onExpandedFolderIdChange(null) },
                                 )
                             }
                         }
@@ -932,14 +1190,14 @@ private fun StartLiveTilePage(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     EditBarButton(icon = Icons.Rounded.Add, label = "App", onClick = onAddAppClick)
+                    EditBarButton(icon = Icons.Rounded.CreateNewFolder, label = "Folder", onClick = onAddFolderClick)
                     EditBarButton(icon = Icons.Rounded.Widgets, label = "Widget", onClick = onAddWidgetClick)
                     EditBarButton(icon = Icons.Rounded.Schedule, label = "Live", onClick = onAddBuiltInClick)
-                    EditBarButton(icon = Icons.Rounded.Settings, label = "Style", onClick = onOpenWinChairSettings)
                     EditBarButton(
                         icon = Icons.Rounded.Check,
                         label = "Done",
@@ -1131,22 +1389,29 @@ private fun detectAutoLiveKind(
         return AutoLiveKind.MEDIA
     }
     val isMusicApp = pkg in KNOWN_MUSIC_PACKAGES ||
-        Regex("\\b(spotify|ymusic|ytmusic|poweramp|jiosaavn|saavn|gaana|wynk|soundcloud|tidal|deezer|bandcamp|musicolet|blackplayer|phonograph|auxio|namida|vimusic|innertune|simpmusic|rimusic|apple music|youtube music|amazon music)\\b")
-            .containsMatchIn(hay) ||
-        (Regex("\\b(music|audio|podcast|player)\\b").containsMatchIn(hay) &&
-            !Regex("\\b(video|recorder|voice|mx player|kmplayer)\\b").containsMatchIn(hay))
+        MUSIC_APP_REGEX.containsMatchIn(hay) ||
+        (MUSIC_FALLBACK_REGEX.containsMatchIn(hay) && !NON_MUSIC_EXCLUDE_REGEX.containsMatchIn(hay))
     return when {
         isMusicApp -> AutoLiveKind.MEDIA
         pkg == "com.google.android.apps.photos" ||
             pkg == "com.nothing.gallery" ||
-            Regex("\\b(photos|gallery|pictures)\\b").containsMatchIn(hay) -> AutoLiveKind.PHOTOS
+            PHOTOS_APP_REGEX.containsMatchIn(hay) -> AutoLiveKind.PHOTOS
         pkg == "com.google.android.calendar" ||
-            Regex("\\b(calendar|agenda)\\b").containsMatchIn(hay) -> AutoLiveKind.CALENDAR
+            CALENDAR_APP_REGEX.containsMatchIn(hay) -> AutoLiveKind.CALENDAR
         pkg == "com.google.android.contacts" ||
-            Regex("\\b(contacts|people)\\b").containsMatchIn(hay) -> AutoLiveKind.CONTACTS
+            CONTACTS_APP_REGEX.containsMatchIn(hay) -> AutoLiveKind.CONTACTS
         else -> null
     }
 }
+
+private val MUSIC_APP_REGEX = Regex(
+    "\\b(spotify|ymusic|ytmusic|poweramp|jiosaavn|saavn|gaana|wynk|soundcloud|tidal|deezer|bandcamp|musicolet|blackplayer|phonograph|auxio|namida|vimusic|innertune|simpmusic|rimusic|apple music|youtube music|amazon music)\\b",
+)
+private val MUSIC_FALLBACK_REGEX = Regex("\\b(music|audio|podcast|player)\\b")
+private val NON_MUSIC_EXCLUDE_REGEX = Regex("\\b(video|recorder|voice|mx player|kmplayer)\\b")
+private val PHOTOS_APP_REGEX = Regex("\\b(photos|gallery|pictures)\\b")
+private val CALENDAR_APP_REGEX = Regex("\\b(calendar|agenda)\\b")
+private val CONTACTS_APP_REGEX = Regex("\\b(contacts|people)\\b")
 
 private val KNOWN_MUSIC_PACKAGES = setOf(
     "com.spotify.music",
@@ -1184,15 +1449,25 @@ private fun LiveTileCard(
     launcher: Launcher,
     tile: WinChairTile,
     appEntry: WinChairAppEntry?,
+    folderApps: List<WinChairAppEntry>,
+    folderBadgeCount: Int,
     notifSummary: PackageNotificationSummary?,
     liveStatus: DeviceLiveStatus,
     liveSnapshot: LiveContentSnapshot,
     liveMedia: LiveMediaInfo?,
     mediaByPackage: Map<String, LiveMediaInfo>,
+    mediaPackagesLower: Set<String>,
     hasNotificationAccess: Boolean,
     torchEnabled: Boolean,
     tileWidthDp: Dp,
     tileHeightDp: Dp,
+    tileWallpaper: ImageBitmap?,
+    tileOriginXProvider: () -> Float,
+    tileOriginYProvider: () -> Float,
+    scrollYProvider: () -> Int,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    isExpandedFolder: Boolean,
     settings: WinChairSettings,
     globalAccent: Color,
     editMode: Boolean,
@@ -1208,7 +1483,7 @@ private fun LiveTileCard(
     onCycleSize: () -> Unit,
     onCustomize: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(settings.cornerRadiusDp.dp)
+    val shape = remember(settings.cornerRadiusDp) { RoundedCornerShape(settings.cornerRadiusDp.dp) }
     val baseColor = when {
         tile.kind == TileKind.FLASHLIGHT && torchEnabled -> Color(0xFFFFB300)
         tile.accentColorArgb != null -> Color(tile.accentColorArgb.toInt())
@@ -1218,43 +1493,6 @@ private fun LiveTileCard(
         settings.tileOpacity.coerceIn(0.22f, 1f)
     } else {
         1f
-    }
-
-    val tileBackgroundBrush = remember(baseColor, effectiveAlpha, tile.kind, torchEnabled) {
-        when {
-            tile.kind == TileKind.WIDGET -> Brush.verticalGradient(
-                listOf(
-                    Color(0xFF1A1E24).copy(alpha = effectiveAlpha.coerceAtLeast(0.58f)),
-                    Color(0xFF111419).copy(alpha = effectiveAlpha.coerceAtLeast(0.68f)),
-                ),
-            )
-            tile.kind == TileKind.FLASHLIGHT && torchEnabled -> Brush.linearGradient(
-                colors = listOf(
-                    Color(0xFFFFD54F).copy(alpha = 0.96f),
-                    Color(0xFFE68900).copy(alpha = 0.92f),
-                ),
-            )
-            else -> Brush.linearGradient(
-                colors = listOf(
-                    baseColor.copy(alpha = (effectiveAlpha + 0.06f).coerceAtMost(1f)),
-                    baseColor.copy(alpha = effectiveAlpha),
-                ),
-            )
-        }
-    }
-
-    val borderBrush = remember(settings.fluentBorderHighlight, editMode, torchEnabled, tile.kind) {
-        when {
-            editMode -> SolidColor(Color.White.copy(alpha = 0.65f))
-            tile.kind == TileKind.FLASHLIGHT && torchEnabled -> SolidColor(Color(0xFFFFF3C4).copy(alpha = 0.85f))
-            settings.fluentBorderHighlight -> Brush.linearGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.24f),
-                    Color.White.copy(alpha = 0.05f),
-                ),
-            )
-            else -> SolidColor(Color.Transparent)
-        }
     }
 
     val displayLabel = tile.customLabel?.takeIf { it.isNotBlank() }
@@ -1268,13 +1506,11 @@ private fun LiveTileCard(
             TileKind.MEDIA -> "Now Playing"
             TileKind.STORAGE -> "Storage"
             TileKind.FLASHLIGHT -> "Flashlight"
+            TileKind.FOLDER -> "Folder"
             TileKind.WIDGET -> "Widget"
             TileKind.APP -> tile.packageName?.substringAfterLast('.') ?: "App"
         }
 
-    val mediaPackagesLower = remember(mediaByPackage) {
-        mediaByPackage.keys.map { it.lowercase() }.toSet()
-    }
     val mediaForApp = remember(tile.packageName, mediaByPackage) {
         val pkg = tile.packageName ?: return@remember null
         mediaByPackage[pkg] ?: mediaByPackage.entries.firstOrNull { it.key.equals(pkg, ignoreCase = true) }?.value
@@ -1303,6 +1539,56 @@ private fun LiveTileCard(
         (autoLiveKind == AutoLiveKind.CONTACTS && liveSnapshot.contacts.isNotEmpty()) ||
         (autoLiveKind == AutoLiveKind.MEDIA && mediaForApp?.albumArt != null)
 
+    val useTileWallpaper = settings.tileWallpaperEnabled &&
+        tileWallpaper != null &&
+        tile.kind != TileKind.WIDGET &&
+        !(tile.kind == TileKind.FLASHLIGHT && torchEnabled) &&
+        !isPhotoBacked
+
+    val tileBackgroundBrush = remember(baseColor, effectiveAlpha, tile.kind, torchEnabled, useTileWallpaper) {
+        when {
+            useTileWallpaper -> SolidColor(Color.Black)
+            tile.kind == TileKind.WIDGET -> Brush.verticalGradient(
+                listOf(
+                    Color(0xFF1A1E24).copy(alpha = effectiveAlpha.coerceAtLeast(0.58f)),
+                    Color(0xFF111419).copy(alpha = effectiveAlpha.coerceAtLeast(0.68f)),
+                ),
+            )
+            tile.kind == TileKind.FLASHLIGHT && torchEnabled -> Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFFFFD54F).copy(alpha = 0.96f),
+                    Color(0xFFE68900).copy(alpha = 0.92f),
+                ),
+            )
+            else -> Brush.linearGradient(
+                colors = listOf(
+                    baseColor.copy(alpha = (effectiveAlpha + 0.06f).coerceAtMost(1f)),
+                    baseColor.copy(alpha = effectiveAlpha),
+                ),
+            )
+        }
+    }
+
+    val borderBrush = remember(settings.fluentBorderHighlight, editMode, torchEnabled, tile.kind, useTileWallpaper) {
+        when {
+            editMode -> SolidColor(Color.White.copy(alpha = 0.65f))
+            tile.kind == TileKind.FLASHLIGHT && torchEnabled -> SolidColor(Color(0xFFFFF3C4).copy(alpha = 0.85f))
+            useTileWallpaper && settings.fluentBorderHighlight -> Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.30f),
+                    Color.White.copy(alpha = 0.09f),
+                ),
+            )
+            settings.fluentBorderHighlight -> Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.24f),
+                    Color.White.copy(alpha = 0.05f),
+                ),
+            )
+            else -> SolidColor(Color.Transparent)
+        }
+    }
+
     val showNotifSnippet = tile.kind == TileKind.APP &&
         autoLiveKind == null &&
         tile.showLiveContent &&
@@ -1323,6 +1609,10 @@ private fun LiveTileCard(
         label = "pressScale_${tile.id}",
     )
 
+    val tintColor = remember(baseColor, settings.tileWallpaperTintOpacity) {
+        baseColor.copy(alpha = settings.tileWallpaperTintOpacity.coerceIn(0f, 0.75f))
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1332,6 +1622,38 @@ private fun LiveTileCard(
             }
             .clip(shape)
             .background(tileBackgroundBrush)
+            .drawBehind {
+                // Draw-phase tile-only AMOLED wallpaper cutout (ZERO recompositions while scrolling!)
+                if (useTileWallpaper && tileWallpaper != null && viewportWidthPx > 1f && viewportHeightPx > 1f) {
+                    val imgW = tileWallpaper.width.toFloat()
+                    val imgH = tileWallpaper.height.toFloat()
+                    val parallaxExtra = if (settings.tileWallpaperParallax) viewportHeightPx * 0.22f else 0f
+                    val targetH = viewportHeightPx + parallaxExtra
+                    val scale = maxOf(viewportWidthPx / imgW, targetH / imgH)
+                    val drawW = imgW * scale
+                    val drawH = imgH * scale
+                    val centerCropX = (viewportWidthPx - drawW) / 2f
+                    val centerCropY = (targetH - drawH) / 2f
+                    val scrollVal = scrollYProvider().toFloat()
+                    val parallaxShift = if (settings.tileWallpaperParallax) {
+                        (scrollVal * 0.22f).coerceIn(0f, parallaxExtra)
+                    } else {
+                        0f
+                    }
+                    val originX = tileOriginXProvider()
+                    val originY = tileOriginYProvider() - scrollVal
+                    val dstX = (centerCropX - originX).roundToInt()
+                    val dstY = (centerCropY - originY - parallaxShift).roundToInt()
+                    drawImage(
+                        image = tileWallpaper,
+                        dstOffset = IntOffset(dstX, dstY),
+                        dstSize = IntSize(drawW.roundToInt(), drawH.roundToInt()),
+                    )
+                    if (tintColor.alpha > 0.01f) {
+                        drawRect(color = tintColor)
+                    }
+                }
+            }
             .border(
                 width = if (editMode) 1.5.dp else 0.8.dp,
                 brush = borderBrush,
@@ -1389,6 +1711,7 @@ private fun LiveTileCard(
                 label = displayLabel,
                 accentColor = baseColor,
                 hasNotificationAccess = hasNotificationAccess,
+                showControls = !editMode,
                 onPlayPause = { onMediaPlayPause(liveMedia?.packageName) },
                 onNext = { onMediaNext(liveMedia?.packageName) },
                 onPrev = { onMediaPrev(liveMedia?.packageName) },
@@ -1405,6 +1728,16 @@ private fun LiveTileCard(
                 enabled = torchEnabled,
                 size = tile.size,
                 label = displayLabel,
+            )
+
+            TileKind.FOLDER -> FolderLiveTileContent(
+                folderApps = folderApps,
+                size = tile.size,
+                label = displayLabel,
+                tickCount = liveStatus.tickCount + phaseOffset,
+                useMonochrome = settings.monochromeTileIcons,
+                isExpanded = isExpandedFolder,
+                hideLabel = editMode,
             )
 
             TileKind.WIDGET -> Box(modifier = Modifier.fillMaxSize()) {
@@ -1479,6 +1812,7 @@ private fun LiveTileCard(
                             label = displayLabel,
                             accentColor = baseColor,
                             hasNotificationAccess = hasNotificationAccess,
+                            showControls = !editMode,
                             onPlayPause = { onMediaPlayPause(mediaForApp.packageName) },
                             onNext = { onMediaNext(mediaForApp.packageName) },
                             onPrev = { onMediaPrev(mediaForApp.packageName) },
@@ -1610,9 +1944,14 @@ private fun LiveTileCard(
             )
         }
 
-        // Notification badge pill (top-right) when not in Edit Mode
-        if (!editMode && settings.showNotificationBadges && notifSummary != null && notifSummary.count > 0) {
-            val badgeText = if (notifSummary.count > 99) "99+" else notifSummary.count.toString()
+        // Notification badge pill (top-right) when not in Edit Mode (aggregated for Folders)
+        val effectiveBadgeCount = if (tile.kind == TileKind.FOLDER) {
+            folderBadgeCount
+        } else {
+            notifSummary?.count ?: 0
+        }
+        if (!editMode && settings.showNotificationBadges && effectiveBadgeCount > 0) {
+            val badgeText = if (effectiveBadgeCount > 99) "99+" else effectiveBadgeCount.toString()
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -2491,6 +2830,7 @@ private fun MediaLiveTileContent(
     label: String,
     accentColor: Color,
     hasNotificationAccess: Boolean,
+    showControls: Boolean = true,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -2671,36 +3011,38 @@ private fun MediaLiveTileContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = label,
+                        text = if (showControls) label else "",
                         color = Color.White.copy(alpha = 0.70f),
                         fontSize = 10.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        MediaControlButton(
-                            icon = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Previous",
-                            size = 24.dp,
-                            iconSize = 14.dp,
-                            onClick = onPrev,
-                        )
-                        MediaControlButton(
-                            icon = if (media.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (media.isPlaying) "Pause" else "Play",
-                            size = 24.dp,
-                            iconSize = 15.dp,
-                            filled = true,
-                            onClick = onPlayPause,
-                        )
-                        MediaControlButton(
-                            icon = Icons.Rounded.SkipNext,
-                            contentDescription = "Next",
-                            size = 24.dp,
-                            iconSize = 14.dp,
-                            onClick = onNext,
-                        )
+                    if (showControls) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            MediaControlButton(
+                                icon = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Previous",
+                                size = 24.dp,
+                                iconSize = 14.dp,
+                                onClick = onPrev,
+                            )
+                            MediaControlButton(
+                                icon = if (media.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (media.isPlaying) "Pause" else "Play",
+                                size = 24.dp,
+                                iconSize = 15.dp,
+                                filled = true,
+                                onClick = onPlayPause,
+                            )
+                            MediaControlButton(
+                                icon = Icons.Rounded.SkipNext,
+                                contentDescription = "Next",
+                                size = 24.dp,
+                                iconSize = 14.dp,
+                                onClick = onNext,
+                            )
+                        }
                     }
                 }
             }
@@ -3012,6 +3354,356 @@ private fun FlashlightLiveTileContent(
     }
 }
 
+@Composable
+private fun FolderLiveTileContent(
+    folderApps: List<WinChairAppEntry>,
+    size: TileSize,
+    label: String,
+    tickCount: Long,
+    useMonochrome: Boolean,
+    isExpanded: Boolean,
+    hideLabel: Boolean,
+) {
+    val cols = when (size) {
+        TileSize.SMALL -> 2
+        TileSize.WIDE -> 4
+        TileSize.LARGE -> 4
+        TileSize.MEDIUM -> 3
+    }
+    val rows = when (size) {
+        TileSize.SMALL -> 2
+        TileSize.WIDE -> 2
+        TileSize.LARGE -> 4
+        TileSize.MEDIUM -> 3
+    }
+    val capacity = cols * rows
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (folderApps.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = label,
+                    tint = Color.White.copy(alpha = 0.92f),
+                    modifier = Modifier.size(if (size == TileSize.SMALL) 24.dp else 34.dp),
+                )
+                if (size != TileSize.SMALL) {
+                    Text(
+                        text = "Empty folder",
+                        color = Color.White.copy(alpha = 0.68f),
+                        fontSize = 10.sp,
+                    )
+                }
+            }
+        } else {
+            val startOffset = if (folderApps.size > capacity) {
+                ((tickCount % folderApps.size.toLong()).toInt() + folderApps.size) % folderApps.size
+            } else {
+                0
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        start = if (size == TileSize.SMALL) 5.dp else 8.dp,
+                        end = if (size == TileSize.SMALL) 5.dp else 8.dp,
+                        top = if (size == TileSize.SMALL) 5.dp else 8.dp,
+                        bottom = if (size == TileSize.SMALL) 5.dp else 24.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (size == TileSize.SMALL) 3.dp else 5.dp),
+            ) {
+                for (r in 0 until rows) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(if (size == TileSize.SMALL) 3.dp else 5.dp),
+                    ) {
+                        for (c in 0 until cols) {
+                            val slot = r * cols + c
+                            val app = if (slot < folderApps.size) {
+                                folderApps[(startOffset + slot) % folderApps.size]
+                            } else {
+                                null
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(
+                                        if (app != null) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (app != null) {
+                                    val bmp = if (useMonochrome && app.monoIconBitmap != null) {
+                                        app.monoIconBitmap
+                                    } else {
+                                        app.iconBitmap
+                                    }
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = app.label,
+                                            modifier = Modifier.fillMaxSize(if (useMonochrome && app.monoIconBitmap != null) 0.78f else 0.72f),
+                                        )
+                                    } else {
+                                        Text(
+                                            text = app.label.take(1).uppercase(),
+                                            color = Color.White,
+                                            fontSize = if (size == TileSize.SMALL) 8.sp else 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (size != TileSize.SMALL && !hideLabel) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = label,
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 11.sp,
+                    fontWeight = if (isExpanded) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (folderApps.isNotEmpty()) {
+                    Text(
+                        text = "${folderApps.size}",
+                        color = Color.White.copy(alpha = 0.56f),
+                        fontSize = 10.sp,
+                    )
+                }
+            }
+        }
+
+        if (isExpanded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(1.4.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(6.dp)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderExpandedDrawer(
+    folderTile: WinChairTile,
+    folderApps: List<WinChairAppEntry>,
+    notifications: Map<String, PackageNotificationSummary>,
+    accentColor: Color,
+    cornerRadiusDp: Float,
+    useMonochrome: Boolean,
+    showBadges: Boolean,
+    onLaunchApp: (WinChairAppEntry) -> Unit,
+    onRemoveApp: (WinChairAppEntry) -> Unit,
+    onAddApps: () -> Unit,
+    onCustomizeFolder: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val label = folderTile.customLabel?.takeIf { it.isNotBlank() } ?: "Folder"
+    val folderColor = folderTile.accentColorArgb?.let { Color(it.toInt()) } ?: accentColor
+    val shape = RoundedCornerShape(cornerRadiusDp.dp)
+    val cols = 4
+    val rows = remember(folderApps.size) { ((folderApps.size + cols - 1) / cols).coerceAtLeast(1) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Color(0xF50B0D12))
+            .border(1.dp, folderColor.copy(alpha = 0.68f), shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Folder header bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = null,
+                    tint = folderColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = label,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${folderApps.size}",
+                    color = Color.White.copy(alpha = 0.5f),
+                    fontSize = 12.sp,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(folderColor.copy(alpha = 0.24f))
+                        .border(0.7.dp, folderColor.copy(alpha = 0.6f), CircleShape)
+                        .clickable(onClick = onAddApps)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text("+ Apps", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.1f))
+                        .clickable(onClick = onCustomizeFolder),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "Edit folder", tint = Color.White, modifier = Modifier.size(15.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.1f))
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close folder", tint = Color.White, modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+
+        if (folderApps.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .clickable(onClick = onAddApps)
+                    .padding(vertical = 22.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Tap + Apps to add apps to this folder",
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 12.sp,
+                )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (r in 0 until rows) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (c in 0 until cols) {
+                            val idx = r * cols + c
+                            val app = folderApps.getOrNull(idx)
+                            if (app != null) {
+                                val badge = notifications[app.packageName]?.count ?: 0
+                                val bmp = if (useMonochrome && app.monoIconBitmap != null) {
+                                    app.monoIconBitmap
+                                } else {
+                                    app.iconBitmap
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(shape)
+                                        .combinedClickable(
+                                            onClick = { onLaunchApp(app) },
+                                            onLongClick = { onRemoveApp(app) },
+                                        )
+                                        .padding(vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(shape)
+                                            .background(folderColor.copy(alpha = 0.85f))
+                                            .border(0.7.dp, Color.White.copy(alpha = 0.2f), shape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        bmp?.let {
+                                            Image(
+                                                bitmap = it.asImageBitmap(),
+                                                contentDescription = app.label,
+                                                modifier = Modifier.size(if (useMonochrome && app.monoIconBitmap != null) 34.dp else 32.dp),
+                                            )
+                                        }
+                                        if (showBadges && badge > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(3.dp)
+                                                    .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (badge > 99) "99+" else "$badge",
+                                                    color = Color.White,
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = app.label,
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "Long-press an app to remove from folder",
+                color = Color.White.copy(alpha = 0.38f),
+                fontSize = 9.sp,
+                modifier = Modifier.align(Alignment.End),
+            )
+        }
+    }
+}
+
 private class RoundedClipFrameLayout(
     context: android.content.Context,
     initialRadiusPx: Float,
@@ -3074,12 +3766,27 @@ private class RoundedClipFrameLayout(
     }
 }
 
+private data class AppliedWidgetStyle(
+    val cornerRadiusPx: Int,
+    val widthDp: Int,
+    val heightDp: Int,
+)
+
 private fun applyWinChairWidgetStyle(
     hostView: android.appwidget.AppWidgetHostView,
     cornerRadiusPx: Float,
     tileWidthDp: Int,
     tileHeightDp: Int,
+    force: Boolean = false,
 ) {
+    val nextStyle = AppliedWidgetStyle(
+        cornerRadiusPx = cornerRadiusPx.roundToInt(),
+        widthDp = tileWidthDp,
+        heightDp = tileHeightDp,
+    )
+    if (!force && hostView.tag == nextStyle) return
+    hostView.tag = nextStyle
+
     // Strip Android's default 8dp–16dp widget margins so widgets sit flush in WinChair tiles.
     hostView.setPadding(0, 0, 0, 0)
     hostView.clipToOutline = true
@@ -3228,9 +3935,9 @@ private fun WidgetTileContent(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                 )
                 container.addView(hostView)
-                applyWinChairWidgetStyle(hostView, cornerRadiusPx, widthDpInt, heightDpInt)
+                applyWinChairWidgetStyle(hostView, cornerRadiusPx, widthDpInt, heightDpInt, force = true)
                 hostView.post {
-                    applyWinChairWidgetStyle(hostView, cornerRadiusPx, widthDpInt, heightDpInt)
+                    applyWinChairWidgetStyle(hostView, cornerRadiusPx, widthDpInt, heightDpInt, force = true)
                 }
             }
             container
@@ -3240,7 +3947,7 @@ private fun WidgetTileContent(
             if (container.childCount > 0) {
                 val hostView = container.getChildAt(0) as? android.appwidget.AppWidgetHostView
                 if (hostView != null) {
-                    applyWinChairWidgetStyle(hostView, cornerRadiusPx, widthDpInt, heightDpInt)
+                    applyWinChairWidgetStyle(hostView, cornerRadiusPx, widthDpInt, heightDpInt, force = false)
                 }
             }
         },

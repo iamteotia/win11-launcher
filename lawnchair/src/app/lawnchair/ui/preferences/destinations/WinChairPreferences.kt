@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,17 +46,21 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,7 +74,9 @@ import app.lawnchair.winchair.WinChairAccentPresets
 import app.lawnchair.winchair.WinChairAppsRepository
 import app.lawnchair.winchair.WinChairLiveContentProvider
 import app.lawnchair.winchair.WinChairStore
+import app.lawnchair.winchair.WinChairTileWallpaper
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -75,6 +84,7 @@ fun WinChairPreferences(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val store = remember(context) { WinChairStore.getInstance(context) }
     val settings by store.settings.collectAsState()
     var notifListenerEnabled by remember {
@@ -90,6 +100,46 @@ fun WinChairPreferences(
         mutableStateOf(WinChairLiveContentProvider.hasCalendarPermission(context))
     }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var tileWpPreview by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(settings.tileWallpaperPath, settings.tileWallpaperVersion, settings.tileWallpaperEnabled) {
+        tileWpPreview = if (settings.tileWallpaperEnabled) {
+            WinChairTileWallpaper.loadImageBitmap(settings.tileWallpaperPath, settings.tileWallpaperVersion)
+        } else {
+            null
+        }
+    }
+
+    val wallpaperPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val savedPath = WinChairTileWallpaper.saveFromUri(context, uri)
+                if (savedPath != null) {
+                    store.updateSettings {
+                        it.copy(
+                            tileWallpaperEnabled = true,
+                            tileWallpaperPath = savedPath,
+                            tileWallpaperVersion = System.currentTimeMillis(),
+                            showWallpaperBackdrop = false,
+                        )
+                    }
+                    android.widget.Toast.makeText(
+                        context,
+                        "Tile wallpaper saved (AMOLED black background enabled)",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Couldn't load selected image",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
 
     fun refreshPermissions() {
         notifListenerEnabled = WinChairAppsRepository.isNotificationListenerEnabled(context)
@@ -109,11 +159,17 @@ fun WinChairPreferences(
     }
 
     val previewAccent = Color(settings.accentColorArgb.toInt())
-    val previewAlpha = if (settings.acrylicEnabled) settings.tileOpacity.coerceIn(0.25f, 1f) else 1f
+    val previewAlpha = if (settings.tileWallpaperEnabled && tileWpPreview != null) {
+        settings.tileWallpaperTintOpacity.coerceIn(0f, 0.85f)
+    } else if (settings.acrylicEnabled) {
+        settings.tileOpacity.coerceIn(0.25f, 1f)
+    } else {
+        1f
+    }
     val previewRadius = settings.cornerRadiusDp.dp
     val previewGap = settings.tileGapDp.dp
     val previewBorder = if (settings.fluentBorderHighlight) {
-        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.08f)))
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.06f)))
     } else {
         Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
     }
@@ -129,15 +185,15 @@ fun WinChairPreferences(
                     .padding(12.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(
-                        if (settings.showWallpaperBackdrop) {
+                        if (settings.tileWallpaperEnabled || !settings.showWallpaperBackdrop) {
+                            Brush.linearGradient(listOf(Color.Black, Color.Black))
+                        } else {
                             Brush.linearGradient(
                                 listOf(
                                     Color(0xFF1A233A).copy(alpha = 1f - (settings.startBackdropDim * 0.65f)),
                                     Color(0xFF0A0D14),
                                 ),
                             )
-                        } else {
-                            Brush.linearGradient(listOf(Color.Black, Color.Black))
                         },
                     )
                     .padding(12.dp),
@@ -152,22 +208,44 @@ fun WinChairPreferences(
                             .weight(2f)
                             .height(74.dp)
                             .clip(RoundedCornerShape(previewRadius))
-                            .background(previewAccent.copy(alpha = previewAlpha))
-                            .border(0.9.dp, previewBorder, RoundedCornerShape(previewRadius))
-                            .padding(10.dp),
+                            .background(previewAccent.copy(alpha = if (tileWpPreview != null) 0f else previewAlpha))
+                            .border(0.9.dp, previewBorder, RoundedCornerShape(previewRadius)),
                     ) {
-                        Column(modifier = Modifier.align(Alignment.CenterStart)) {
-                            Text("10:08", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Thin)
-                            Text("Fluent Live Tile", color = Color.White.copy(alpha = 0.78f), fontSize = 10.sp)
+                        tileWpPreview?.let { wp ->
+                            Image(
+                                bitmap = wp,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(previewAccent.copy(alpha = previewAlpha)),
+                            )
                         }
-                        Icon(
-                            Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.7f),
+                        Box(
                             modifier = Modifier
-                                .size(14.dp)
-                                .align(Alignment.TopEnd),
-                        )
+                                .fillMaxSize()
+                                .padding(10.dp),
+                        ) {
+                            Column(modifier = Modifier.align(Alignment.CenterStart)) {
+                                Text("10:08", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Light)
+                                Text(
+                                    if (tileWpPreview != null) "AMOLED Tile Wallpaper" else "Fluent Live Tile",
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            Icon(
+                                Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.75f),
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .align(Alignment.TopEnd),
+                            )
+                        }
                     }
                     // Mini App tile
                     Box(
@@ -175,10 +253,23 @@ fun WinChairPreferences(
                             .weight(1f)
                             .height(74.dp)
                             .clip(RoundedCornerShape(previewRadius))
-                            .background(Color(0xFF008A8C).copy(alpha = previewAlpha))
+                            .background(Color(0xFF008A8C).copy(alpha = if (tileWpPreview != null) 0f else previewAlpha))
                             .border(0.9.dp, previewBorder, RoundedCornerShape(previewRadius)),
                         contentAlignment = Alignment.Center,
                     ) {
+                        tileWpPreview?.let { wp ->
+                            Image(
+                                bitmap = wp,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFF008A8C).copy(alpha = previewAlpha)),
+                            )
+                        }
                         Icon(Icons.Rounded.Apps, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
                     }
                     // Mini Battery tile
@@ -221,6 +312,119 @@ fun WinChairPreferences(
                 checked = settings.showStartHeader,
                 onCheckedChange = { checked ->
                     store.updateSettings { it.copy(showStartHeader = checked) }
+                },
+            )
+        }
+
+        PreferenceGroup(heading = "Tile Wallpaper (AMOLED Cutout)") {
+            WinChairToggleRow(
+                title = "Show wallpaper inside tiles only",
+                subtitle = "Windows 10 Mobile look: wallpaper gleams through tiles while Start background stays pure AMOLED black",
+                checked = settings.tileWallpaperEnabled,
+                onCheckedChange = { checked ->
+                    store.updateSettings {
+                        if (checked) {
+                            it.copy(tileWallpaperEnabled = true, showWallpaperBackdrop = false)
+                        } else {
+                            it.copy(tileWallpaperEnabled = false)
+                        }
+                    }
+                },
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wallpaper,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = if (settings.tileWallpaperPath != null) {
+                            "Custom tile wallpaper active"
+                        } else {
+                            "Pick any photo or import your system wallpaper"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(onClick = { wallpaperPicker.launch("image/*") }) {
+                        Text(if (settings.tileWallpaperPath != null) "Change image" else "Choose image")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val savedPath = WinChairTileWallpaper.saveFromSystemWallpaper(context)
+                                if (savedPath != null) {
+                                    store.updateSettings {
+                                        it.copy(
+                                            tileWallpaperEnabled = true,
+                                            tileWallpaperPath = savedPath,
+                                            tileWallpaperVersion = System.currentTimeMillis(),
+                                            showWallpaperBackdrop = false,
+                                        )
+                                    }
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "System wallpaper applied inside tiles",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Couldn't read system wallpaper (try Choose image)",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        },
+                    ) {
+                        Text("Use system wallpaper")
+                    }
+                    if (settings.tileWallpaperPath != null) {
+                        TextButton(
+                            onClick = {
+                                WinChairTileWallpaper.clear(context)
+                                store.updateSettings {
+                                    it.copy(
+                                        tileWallpaperEnabled = false,
+                                        tileWallpaperPath = null,
+                                        tileWallpaperVersion = System.currentTimeMillis(),
+                                    )
+                                }
+                            },
+                        ) {
+                            Text("Clear", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+            WinChairSliderRow(
+                title = "Tile color tint over wallpaper",
+                valueText = "${(settings.tileWallpaperTintOpacity * 100).roundToInt()}%",
+                value = settings.tileWallpaperTintOpacity,
+                range = 0f..0.75f,
+                enabled = settings.tileWallpaperEnabled,
+                onValueChange = { v -> store.updateSettings { it.copy(tileWallpaperTintOpacity = v) } },
+            )
+            WinChairToggleRow(
+                title = "Gentle scroll parallax",
+                subtitle = "Slide the wallpaper smoothly behind the tiles as you scroll (GPU draw-phase, 120Hz friendly)",
+                checked = settings.tileWallpaperParallax,
+                onCheckedChange = { checked ->
+                    store.updateSettings { it.copy(tileWallpaperParallax = checked) }
                 },
             )
         }

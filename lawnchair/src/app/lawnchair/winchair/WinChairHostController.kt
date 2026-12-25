@@ -51,6 +51,7 @@ class WinChairHostController(
 
     private var editMode by mutableStateOf(false)
     private var showAlphabetJump by mutableStateOf(false)
+    private var expandedFolderId by mutableStateOf<String?>(null)
     private var pendingWidgetId: Int = -1
     private var pendingWidgetLabel: String? = null
     private var pendingWidgetProvider: String? = null
@@ -121,9 +122,14 @@ class WinChairHostController(
                                 liveContentProvider = liveContentProvider,
                                 pagerState = pagerState,
                                 editMode = editMode,
-                                onEditModeChange = { editMode = it },
+                                onEditModeChange = {
+                                    editMode = it
+                                    if (it) expandedFolderId = null
+                                },
                                 showAlphabetJump = showAlphabetJump,
                                 onShowAlphabetJumpChange = { showAlphabetJump = it },
+                                expandedFolderId = expandedFolderId,
+                                onExpandedFolderIdChange = { expandedFolderId = it },
                                 onPickWidget = { launchWidgetPicker() },
                                 onRemoveWidgetId = { id ->
                                     runCatching { launcher.appWidgetHolder.deleteAppWidgetId(id) }
@@ -219,7 +225,7 @@ class WinChairHostController(
     fun shouldInterceptBack(): Boolean {
         if (!store.settings.value.enabled) return false
         if (launcher.stateManager.state != LauncherState.NORMAL) return false
-        return showAlphabetJump || editMode || currentPagerPage != 0
+        return showAlphabetJump || expandedFolderId != null || editMode || currentPagerPage != 0
     }
 
     fun handleBack(): Boolean {
@@ -228,6 +234,10 @@ class WinChairHostController(
         return when {
             showAlphabetJump -> {
                 showAlphabetJump = false
+                true
+            }
+            expandedFolderId != null -> {
+                expandedFolderId = null
                 true
             }
             editMode -> {

@@ -164,6 +164,7 @@ class WinChairStore private constructor(context: Context) {
             TileKind.MEDIA -> "Now Playing" to 0xFF60A917L
             TileKind.STORAGE -> "Storage" to 0xFF546E7AL
             TileKind.FLASHLIGHT -> "Flashlight" to 0xFF2B2D31L
+            TileKind.FOLDER -> "Folder" to 0xFF2B2D31L
             else -> null to null
         }
         val tile = WinChairTile(
@@ -177,6 +178,66 @@ class WinChairStore private constructor(context: Context) {
             pinnedAtMs = System.currentTimeMillis(),
         )
         saveTiles(_tiles.value + tile)
+    }
+
+    fun createFolder(
+        label: String = "Folder",
+        initialAppKeys: List<String> = emptyList(),
+        size: TileSize = TileSize.MEDIUM,
+        accentColorArgb: Long? = null,
+    ): WinChairTile {
+        val nextOrder = (_tiles.value.maxOfOrNull { it.order } ?: -1) + 1
+        val tile = WinChairTile(
+            id = UUID.randomUUID().toString(),
+            kind = TileKind.FOLDER,
+            customLabel = label.trim().ifEmpty { "Folder" },
+            size = size,
+            order = nextOrder,
+            accentColorArgb = accentColorArgb,
+            showLiveContent = true,
+            pinnedAtMs = System.currentTimeMillis(),
+            folderAppKeys = initialAppKeys.distinct(),
+        )
+        saveTiles(_tiles.value + tile)
+        return tile
+    }
+
+    fun addAppToFolder(folderId: String, componentKey: String) {
+        val updated = _tiles.value.map { tile ->
+            if (tile.id == folderId && tile.kind == TileKind.FOLDER && componentKey !in tile.folderAppKeys) {
+                tile.copy(folderAppKeys = tile.folderAppKeys + componentKey)
+            } else {
+                tile
+            }
+        }
+        saveTiles(updated)
+    }
+
+    fun removeAppFromFolder(folderId: String, componentKey: String) {
+        val updated = _tiles.value.map { tile ->
+            if (tile.id == folderId && tile.kind == TileKind.FOLDER) {
+                tile.copy(folderAppKeys = tile.folderAppKeys.filterNot { it == componentKey })
+            } else {
+                tile
+            }
+        }
+        saveTiles(updated)
+    }
+
+    fun updateFolderApps(folderId: String, appKeys: List<String>) {
+        val deduped = appKeys.distinct()
+        val updated = _tiles.value.map { tile ->
+            if (tile.id == folderId && tile.kind == TileKind.FOLDER) {
+                tile.copy(folderAppKeys = deduped)
+            } else {
+                tile
+            }
+        }
+        saveTiles(updated)
+    }
+
+    fun commitTileOrder(orderedTiles: List<WinChairTile>) {
+        saveTiles(normalizeOrders(orderedTiles))
     }
 
     fun swapTiles(firstId: String, secondId: String) {

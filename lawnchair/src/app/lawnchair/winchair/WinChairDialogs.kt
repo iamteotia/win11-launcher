@@ -40,9 +40,11 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -55,6 +57,8 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -97,6 +101,7 @@ fun WinChairAppContextSheet(
     onDismiss: () -> Unit,
     onPinToggle: () -> Unit,
     onCustomizeTile: () -> Unit,
+    onAddToFolder: () -> Unit,
     onAppInfo: () -> Unit,
     onToggleHide: () -> Unit,
     onUninstall: () -> Unit,
@@ -173,6 +178,15 @@ fun WinChairAppContextSheet(
                 onClick = {
                     onDismiss()
                     onCustomizeTile()
+                },
+            )
+            SheetActionRow(
+                icon = Icons.Rounded.CreateNewFolder,
+                label = "Add to Start folder",
+                accent = Color.White,
+                onClick = {
+                    onDismiss()
+                    onAddToFolder()
                 },
             )
             SheetActionRow(
@@ -261,6 +275,7 @@ fun WinChairTileCustomizeDialog(
     onDismiss: () -> Unit,
     onSave: (size: TileSize, customLabel: String?, accentColorArgb: Long?, showLiveContent: Boolean) -> Unit,
     onUnpin: () -> Unit,
+    onManageFolderApps: (() -> Unit)? = null,
 ) {
     var selectedSize by remember(tile.id) { mutableStateOf(tile.size) }
     var customLabel by remember(tile.id) { mutableStateOf(tile.customLabel.orEmpty()) }
@@ -523,6 +538,29 @@ fun WinChairTileCustomizeDialog(
                     }
                 }
 
+                // Folder apps manager trigger
+                if (tile.kind == TileKind.FOLDER && onManageFolderApps != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onManageFolderApps()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Folder,
+                            contentDescription = null,
+                            tint = globalAccentColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Manage folder apps (${tile.folderAppKeys.size})",
+                            color = Color.White,
+                        )
+                    }
+                }
+
                 // Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -685,6 +723,13 @@ fun WinChairBuiltInTileDialog(
 ) {
     val options = remember(accentColor) {
         listOf(
+            BuiltInTileOption(
+                kind = TileKind.FOLDER,
+                title = "Folder",
+                subtitle = "Medium 2×2 · group many apps inside one Live Tile",
+                icon = Icons.Rounded.Folder,
+                tint = accentColor,
+            ),
             BuiltInTileOption(
                 kind = TileKind.CLOCK,
                 title = "Clock & Date",
@@ -906,6 +951,295 @@ fun WinChairAlphabetJumpOverlay(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+            }
+        }
+    }
+}
+
+/**
+ * Multi-select app picker for Windows 10 Mobile Start Live Folders.
+ * Supports searching, selecting/deselecting any number of apps, and saving atomically.
+ */
+@Composable
+fun WinChairFolderAppsDialog(
+    folderTitle: String,
+    apps: List<WinChairAppEntry>,
+    selectedKeys: List<String>,
+    accentColor: Color,
+    useMonochrome: Boolean = true,
+    onDismiss: () -> Unit,
+    onSave: (List<String>) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var selection by remember(selectedKeys) { mutableStateOf(selectedKeys.toSet()) }
+    val filtered = remember(apps, query) {
+        if (query.isBlank()) {
+            apps
+        } else {
+            apps.filter {
+                it.label.contains(query, ignoreCase = true) ||
+                    it.packageName.contains(query, ignoreCase = true)
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = Color(0xFA14161A),
+            contentColor = Color.White,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = folderTitle,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${selection.size} app(s) selected",
+                            fontSize = 11.sp,
+                            color = accentColor,
+                        )
+                    }
+                    if (selection.isNotEmpty()) {
+                        TextButton(onClick = { selection = emptySet() }) {
+                            Text("Clear", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search apps...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = accentColor,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                )
+                LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(filtered, key = { it.componentKey }) { app ->
+                        val checked = app.componentKey in selection
+                        val pickerBmp = if (useMonochrome && app.monoIconBitmap != null) app.monoIconBitmap else app.iconBitmap
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (checked) accentColor.copy(alpha = 0.16f) else Color.Transparent)
+                                .clickable {
+                                    selection = if (checked) selection - app.componentKey else selection + app.componentKey
+                                }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { nowChecked ->
+                                    selection = if (nowChecked) selection + app.componentKey else selection - app.componentKey
+                                },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = accentColor,
+                                    uncheckedColor = Color.White.copy(alpha = 0.5f),
+                                    checkmarkColor = Color.White,
+                                ),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(accentColor.copy(alpha = 0.85f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                pickerBmp?.let { bmp ->
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = app.label,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = app.label,
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(onClick = onDismiss) {
+                        Text("Cancel", color = Color.White)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val ordered = selectedKeys.filter { it in selection } +
+                                selection.filter { it !in selectedKeys }
+                            onSave(ordered)
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                    ) {
+                        Text("Save", color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Lets the user pick an existing Start folder or create a new folder for an app.
+ */
+@Composable
+fun WinChairChooseFolderDialog(
+    app: WinChairAppEntry,
+    folders: List<WinChairTile>,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+    onPickFolder: (WinChairTile) -> Unit,
+    onCreateNewFolder: (String) -> Unit,
+) {
+    var newName by remember { mutableStateOf("Folder") }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = Color(0xFA14161A),
+            contentColor = Color.White,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 500.dp)
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Add \"${app.label}\" to folder",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (folders.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        folders.forEach { folder ->
+                            val alreadyIn = app.componentKey in folder.folderAppKeys
+                            val folderAccent = folder.accentColorArgb?.let { Color(it.toInt()) } ?: accentColor
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onPickFolder(folder)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Folder,
+                                    contentDescription = null,
+                                    tint = folderAccent,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = folder.customLabel?.takeIf { it.isNotBlank() } ?: "Folder",
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "${folder.folderAppKeys.size} app(s)",
+                                        color = Color.White.copy(alpha = 0.6f),
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                if (alreadyIn) {
+                                    Text("Added", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                }
+
+                Text("Or create a new folder", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = accentColor,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                        focusedLabelColor = accentColor,
+                        unfocusedLabelColor = Color.White.copy(alpha = 0.6f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(onClick = onDismiss) {
+                        Text("Cancel", color = Color.White)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            onCreateNewFolder(newName.trim().ifEmpty { "Folder" })
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                    ) {
+                        Text("Create", color = Color.White)
+                    }
+                }
             }
         }
     }
