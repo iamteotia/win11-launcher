@@ -167,6 +167,7 @@ data class LiveCalendarEvent(
     val timeLabel: String,
     val colorArgb: Long,
     val isAllDay: Boolean,
+    val beginTimeMs: Long = 0L,
 )
 
 data class LiveMediaInfo(

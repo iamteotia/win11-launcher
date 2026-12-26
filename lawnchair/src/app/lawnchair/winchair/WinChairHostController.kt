@@ -9,10 +9,12 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.window.BackEvent
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import app.lawnchair.LawnchairLauncher
@@ -52,6 +54,7 @@ class WinChairHostController(
     private var editMode by mutableStateOf(false)
     private var showAlphabetJump by mutableStateOf(false)
     private var expandedFolderId by mutableStateOf<String?>(null)
+    private var overlayVisible by mutableStateOf(true)
     private var pendingWidgetId: Int = -1
     private var pendingWidgetLabel: String? = null
     private var pendingWidgetProvider: String? = null
@@ -105,10 +108,16 @@ class WinChairHostController(
             setContent {
                 val settings by store.settings.collectAsState()
                 val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
-                currentPagerPage = pagerState.currentPage
-                requestScrollHome = {
-                    scope.launch {
-                        pagerState.animateScrollToPage(0)
+                LaunchedEffect(pagerState) {
+                    snapshotFlow { pagerState.currentPage }.collect { page ->
+                        currentPagerPage = page
+                    }
+                }
+                LaunchedEffect(pagerState) {
+                    requestScrollHome = {
+                        scope.launch {
+                            pagerState.animateScrollToPage(0)
+                        }
                     }
                 }
 
@@ -121,6 +130,7 @@ class WinChairHostController(
                                 repository = repository,
                                 liveContentProvider = liveContentProvider,
                                 pagerState = pagerState,
+                                isOverlayVisible = overlayVisible,
                                 editMode = editMode,
                                 onEditModeChange = {
                                     editMode = it
@@ -196,8 +206,8 @@ class WinChairHostController(
 
     fun onResume() {
         if (!attached) return
-        repository.refreshApps()
-        liveContentProvider.refreshAll()
+        repository.refreshApps(force = false)
+        liveContentProvider.refreshAll(force = false)
         updateOverlayVisibilityForState(launcher.stateManager.state)
     }
 
@@ -352,6 +362,9 @@ class WinChairHostController(
     private fun updateOverlayVisibilityForState(state: LauncherState?) {
         val enabled = store.settings.value.enabled
         val visible = enabled && (state == null || state == LauncherState.NORMAL)
+        if (overlayVisible != visible) {
+            overlayVisible = visible
+        }
         containerView?.visibility = if (visible) View.VISIBLE else View.GONE
     }
 

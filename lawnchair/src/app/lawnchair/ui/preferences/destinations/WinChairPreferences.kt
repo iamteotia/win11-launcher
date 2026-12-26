@@ -278,12 +278,27 @@ fun WinChairPreferences(
                             .weight(1f)
                             .height(74.dp)
                             .clip(RoundedCornerShape(previewRadius))
-                            .background(Color(0xFF2B2D31).copy(alpha = previewAlpha))
-                            .border(0.9.dp, previewBorder, RoundedCornerShape(previewRadius))
-                            .padding(8.dp),
+                            .background(Color(0xFF2B2D31).copy(alpha = if (tileWpPreview != null) 0f else previewAlpha))
+                            .border(0.9.dp, previewBorder, RoundedCornerShape(previewRadius)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        tileWpPreview?.let { wp ->
+                            Image(
+                                bitmap = wp,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFF2B2D31).copy(alpha = previewAlpha)),
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(8.dp),
+                        ) {
                             Icon(
                                 Icons.Rounded.BatteryChargingFull,
                                 contentDescription = null,
@@ -294,6 +309,80 @@ fun WinChairPreferences(
                         }
                     }
                 }
+            }
+        }
+
+        PreferenceGroup(heading = "Quick Style Presets") {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = settings.cornerRadiusDp <= 0.5f && !settings.showWallpaperBackdrop && !settings.tileWallpaperEnabled,
+                    onClick = {
+                        store.updateSettings {
+                            it.copy(
+                                cornerRadiusDp = 0f,
+                                tileGapDp = 4f,
+                                acrylicEnabled = false,
+                                tileOpacity = 1f,
+                                fluentBorderHighlight = false,
+                                monochromeTileIcons = true,
+                                showWallpaperBackdrop = false,
+                                oledBlackWhenOpaque = true,
+                                tileWallpaperEnabled = false,
+                            )
+                        }
+                    },
+                    label = { Text("Lumia AMOLED") },
+                )
+                FilterChip(
+                    selected = settings.cornerRadiusDp >= 7f && settings.acrylicEnabled && settings.showWallpaperBackdrop && !settings.tileWallpaperEnabled,
+                    onClick = {
+                        store.updateSettings {
+                            it.copy(
+                                cornerRadiusDp = 8f,
+                                tileGapDp = 6f,
+                                acrylicEnabled = true,
+                                tileOpacity = 0.72f,
+                                fluentBorderHighlight = true,
+                                monochromeTileIcons = true,
+                                showWallpaperBackdrop = true,
+                                tileWallpaperEnabled = false,
+                            )
+                        }
+                    },
+                    label = { Text("Fluent Glass") },
+                )
+                FilterChip(
+                    selected = settings.tileWallpaperEnabled && settings.cornerRadiusDp in 1f..4f,
+                    onClick = {
+                        store.updateSettings {
+                            it.copy(
+                                cornerRadiusDp = 2f,
+                                tileGapDp = 5f,
+                                fluentBorderHighlight = true,
+                                monochromeTileIcons = true,
+                                showWallpaperBackdrop = false,
+                                oledBlackWhenOpaque = true,
+                                tileWallpaperEnabled = true,
+                                tileWallpaperTintOpacity = 0.26f,
+                                tileWallpaperParallax = true,
+                            )
+                        }
+                        if (settings.tileWallpaperPath == null) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Pick a photo below to activate the cutout wallpaper",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    label = { Text("Cutout Classic") },
+                )
             }
         }
 
@@ -404,6 +493,11 @@ fun WinChairPreferences(
                                         tileWallpaperVersion = System.currentTimeMillis(),
                                     )
                                 }
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Tile wallpaper cleared",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
                             },
                         ) {
                             Text("Clear", color = MaterialTheme.colorScheme.error)
@@ -423,6 +517,7 @@ fun WinChairPreferences(
                 title = "Gentle scroll parallax",
                 subtitle = "Slide the wallpaper smoothly behind the tiles as you scroll (GPU draw-phase, 120Hz friendly)",
                 checked = settings.tileWallpaperParallax,
+                enabled = settings.tileWallpaperEnabled,
                 onCheckedChange = { checked ->
                     store.updateSettings { it.copy(tileWallpaperParallax = checked) }
                 },
@@ -775,17 +870,23 @@ private fun WinChairToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -794,7 +895,7 @@ private fun WinChairToggleRow(
             )
         }
         Spacer(modifier = Modifier.size(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
 }
 

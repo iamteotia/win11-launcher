@@ -94,6 +94,10 @@ class WinChairLiveContentProvider(
     private var torchCameraId: String? = null
     private var lastRefreshMs = 0L
     private var sessionsListenerRegistered = false
+    private var lastPhotosSig: String? = null
+    private var lastContactsSig: String? = null
+    private var lastEventsSig: String? = null
+    private val albumArtCache = mutableMapOf<String, Pair<String, Bitmap?>>()
 
     private val activeControllers = mutableMapOf<String, MediaController>()
     private val controllerCallbacks = mutableMapOf<String, MediaController.Callback>()
@@ -107,7 +111,7 @@ class WinChairLiveContentProvider(
 
     private val torchCallback = object : CameraManager.TorchCallback() {
         override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-            if (cameraId == torchCameraId) {
+            if (cameraId == torchCameraId && _torchEnabled.value != enabled) {
                 _torchEnabled.value = enabled
             }
         }
@@ -129,9 +133,11 @@ class WinChairLiveContentProvider(
                 val map = withContext(Dispatchers.Default) {
                     extractMediaByPackage(context, sbns)
                 }
-                notifMediaMap = map.toMutableMap()
-                map.values.forEach { recordLastPlayed(it) }
-                publishMergedMedia()
+                if (!mediaMapsMeaningfullyEqual(notifMediaMap, map)) {
+                    notifMediaMap = map.toMutableMap()
+                    map.values.forEach { recordLastPlayed(it) }
+                    publishMergedMedia()
+                }
             }
         }
 
@@ -145,16 +151,21 @@ class WinChairLiveContentProvider(
             sessionsListenerRegistered = false
         }
         clearControllers()
+        albumArtCache.clear()
         scope.cancel()
     }
 
     fun refreshAll(force: Boolean = false) {
         val now = System.currentTimeMillis()
         val notifAccess = WinChairAppsRepository.isNotificationListenerEnabled(context)
-        _hasNotificationAccess.value = notifAccess
+        if (_hasNotificationAccess.value != notifAccess) {
+            _hasNotificationAccess.value = notifAccess
+        }
         if (notifAccess) {
             ensureMediaSessionListener()
-            runCatching { notificationManager.onNotificationFullRefresh() }
+            if (force || now - lastRefreshMs >= 30_000L) {
+                runCatching { notificationManager.onNotificationFullRefresh() }
+            }
         } else if (sessionsListenerRegistered) {
             runCatching { mediaSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsListener) }
             sessionsListenerRegistered = false
@@ -163,18 +174,55 @@ class WinChairLiveContentProvider(
             publishMergedMedia()
         }
 
-        if (!force && now - lastRefreshMs < 8_000L) return
+        if (!force && now - lastRefreshMs < 20_000L) return
         lastRefreshMs = now
 
         scope.launch {
             val hasPhotos = hasPhotosPermission(context)
             val hasContacts = hasContactsPermission(context)
             val hasCalendar = hasCalendarPermission(context)
+            val current = _snapshot.value
 
             val nextSnapshot = withContext(Dispatchers.IO) {
-                val photos = if (hasPhotos) loadRecentPhotos(context, maxCount = 12) else emptyList()
-                val contacts = if (hasContacts) loadPeopleContacts(context, maxCount = 12) else emptyList()
-                val events = if (hasCalendar) loadUpcomingEvents(context, maxCount = 6) else emptyList()
+                val photos = if (hasPhotos) {
+                    val sig = computePhotosSignature(context, maxCount = 12)
+                    if (!force && sig != null && sig == lastPhotosSig && current.photos.isNotEmpty()) {
+                        current.photos
+                    } else {
+                        lastPhotosSig = sig
+                        loadRecentPhotos(context, maxCount = 12)
+                    }
+                } else {
+                    lastPhotosSig = null
+                    emptyList()
+                }
+
+                val contacts = if (hasContacts) {
+                    val sig = computeContactsSignature(context, maxScan = 80)
+                    if (!force && sig != null && sig == lastContactsSig && current.contacts.isNotEmpty()) {
+                        current.contacts
+                    } else {
+                        lastContactsSig = sig
+                        loadPeopleContacts(context, maxCount = 12)
+                    }
+                } else {
+                    lastContactsSig = null
+                    emptyList()
+                }
+
+                val events = if (hasCalendar) {
+                    val sig = computeEventsSignature(context, maxCount = 6)
+                    if (!force && sig != null && sig == lastEventsSig && current.events.isNotEmpty()) {
+                        current.events
+                    } else {
+                        lastEventsSig = sig
+                        loadUpcomingEvents(context, maxCount = 6)
+                    }
+                } else {
+                    lastEventsSig = null
+                    emptyList()
+                }
+
                 LiveContentSnapshot(
                     photos = photos,
                     contacts = contacts,
@@ -184,7 +232,9 @@ class WinChairLiveContentProvider(
                     hasCalendarPermission = hasCalendar,
                 )
             }
-            _snapshot.value = nextSnapshot
+            if (nextSnapshot != current) {
+                _snapshot.value = nextSnapshot
+            }
         }
     }
 
@@ -303,14 +353,59 @@ class WinChairLiveContentProvider(
 
     private fun updateFromController(controller: MediaController) {
         val pkg = controller.packageName ?: return
-        val info = extractFromController(pkg, controller, fallbackArt = lastPlayedMap[pkg]?.albumArt)
-        if (info != null) {
-            sessionMediaMap[pkg] = info
-            recordLastPlayed(info)
-        } else {
-            sessionMediaMap.remove(pkg)
+        val meta = runCatching { controller.metadata }.getOrNull()
+        val trackTitle = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
+        val trackArtist = (meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST))?.trim().orEmpty()
+        val trackKey = "$trackTitle|$trackArtist"
+        val cachedEntry = albumArtCache[pkg]
+        val hasCachedArtForTrack = cachedEntry != null && cachedEntry.first == trackKey
+        val cachedArt = if (hasCachedArtForTrack) cachedEntry?.second else lastPlayedMap[pkg]?.albumArt
+
+        if (hasCachedArtForTrack) {
+            // Fast path: playback state/position changed on the same track — skip Binder bitmap extraction!
+            val info = extractFromController(
+                packageName = pkg,
+                controller = controller,
+                fallbackArt = cachedArt,
+                skipBitmapExtraction = true,
+            )
+            if (info != null) {
+                val prev = sessionMediaMap[pkg]
+                if (prev == null || !mediaInfoMeaningfullyEqual(prev, info)) {
+                    sessionMediaMap[pkg] = info
+                    recordLastPlayed(info)
+                    publishMergedMedia()
+                }
+            } else if (sessionMediaMap.remove(pkg) != null) {
+                publishMergedMedia()
+            }
+            return
         }
-        publishMergedMedia()
+
+        scope.launch {
+            val info = withContext(Dispatchers.Default) {
+                extractFromController(
+                    packageName = pkg,
+                    controller = controller,
+                    fallbackArt = lastPlayedMap[pkg]?.albumArt,
+                    skipBitmapExtraction = false,
+                )
+            }
+            val expectedToken = controller.sessionToken
+            if (activeControllers[pkg]?.sessionToken != expectedToken) return@launch
+            if (info != null) {
+                albumArtCache[pkg] = trackKey to info.albumArt
+                if (albumArtCache.size > 10) {
+                    albumArtCache.keys.firstOrNull { it != pkg }?.let { albumArtCache.remove(it) }
+                }
+                sessionMediaMap[pkg] = info
+                recordLastPlayed(info)
+            } else {
+                sessionMediaMap.remove(pkg)
+            }
+            publishMergedMedia()
+        }
     }
 
     private fun clearControllers() {
@@ -369,12 +464,45 @@ class WinChairLiveContentProvider(
             merged[pkg] = info.copy(albumArt = art, isLastPlayed = false)
         }
 
-        _mediaByPackage.value = merged
-        _media.value = merged.values.sortedWith(
+        if (!mediaMapsMeaningfullyEqual(_mediaByPackage.value, merged)) {
+            _mediaByPackage.value = merged
+        }
+        val nextPrimary = merged.values.sortedWith(
             compareByDescending<LiveMediaInfo> { it.isPlaying }
                 .thenByDescending { !it.isLastPlayed }
                 .thenByDescending { it.updatedAtMs },
         ).firstOrNull()
+        val prevPrimary = _media.value
+        val primaryChanged = (prevPrimary == null) != (nextPrimary == null) ||
+            (prevPrimary != null && nextPrimary != null && !mediaInfoMeaningfullyEqual(prevPrimary, nextPrimary))
+        if (primaryChanged) {
+            _media.value = nextPrimary
+        }
+    }
+
+    private fun mediaInfoMeaningfullyEqual(a: LiveMediaInfo, b: LiveMediaInfo): Boolean =
+        a.packageName == b.packageName &&
+            a.title == b.title &&
+            a.artist == b.artist &&
+            a.album == b.album &&
+            a.isPlaying == b.isPlaying &&
+            a.isLastPlayed == b.isLastPlayed &&
+            a.durationMs == b.durationMs &&
+            a.albumArt === b.albumArt &&
+            a.canSkipNext == b.canSkipNext &&
+            a.canSkipPrev == b.canSkipPrev &&
+            kotlin.math.abs(a.positionMs - b.positionMs) < 2_500L
+
+    private fun mediaMapsMeaningfullyEqual(
+        a: Map<String, LiveMediaInfo>,
+        b: Map<String, LiveMediaInfo>,
+    ): Boolean {
+        if (a.size != b.size) return false
+        for ((pkg, infoA) in a) {
+            val infoB = b[pkg] ?: return false
+            if (!mediaInfoMeaningfullyEqual(infoA, infoB)) return false
+        }
+        return true
     }
 
     private fun loadLastPlayedCache() {
@@ -496,6 +624,93 @@ class WinChairLiveContentProvider(
         fun hasCalendarPermission(context: Context): Boolean =
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
                 PackageManager.PERMISSION_GRANTED
+
+        private fun computePhotosSignature(context: Context, maxCount: Int): String? = runCatching {
+            val sb = StringBuilder()
+            context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_MODIFIED),
+                null,
+                null,
+                "${MediaStore.Images.Media.DATE_MODIFIED} DESC",
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val modCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
+                var count = 0
+                while (cursor.moveToNext() && count < maxCount) {
+                    sb.append(cursor.getLong(idCol)).append(':').append(cursor.getLong(modCol)).append(',')
+                    count++
+                }
+            }
+            sb.toString()
+        }.getOrNull()
+
+        private fun computeContactsSignature(context: Context, maxScan: Int): String? = runCatching {
+            val sb = StringBuilder()
+            context.contentResolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Contacts._ID,
+                    ContactsContract.Contacts.PHOTO_URI,
+                    ContactsContract.Contacts.STARRED,
+                ),
+                null,
+                null,
+                "${ContactsContract.Contacts.STARRED} DESC, ${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} ASC",
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(ContactsContract.Contacts._ID)
+                val photoCol = cursor.getColumnIndexOrThrow(ContactsContract.Contacts.PHOTO_URI)
+                val starCol = cursor.getColumnIndexOrThrow(ContactsContract.Contacts.STARRED)
+                var count = 0
+                while (cursor.moveToNext() && count < maxScan) {
+                    sb.append(cursor.getLong(idCol))
+                        .append(':')
+                        .append(cursor.getInt(starCol))
+                        .append(':')
+                        .append(cursor.getString(photoCol)?.hashCode() ?: 0)
+                        .append(',')
+                    count++
+                }
+            }
+            sb.toString()
+        }.getOrNull()
+
+        private fun computeEventsSignature(context: Context, maxCount: Int): String? = runCatching {
+            val now = System.currentTimeMillis()
+            val end = now + 14L * 24L * 60L * 60L * 1000L
+            val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            ContentUris.appendId(builder, now)
+            ContentUris.appendId(builder, end)
+            val sb = StringBuilder()
+            // Bucket by minute so identical events don't bust cache every second while staying accurate.
+            sb.append(now / 60_000L).append('|')
+            context.contentResolver.query(
+                builder.build(),
+                arrayOf(
+                    CalendarContract.Instances.EVENT_ID,
+                    CalendarContract.Instances.BEGIN,
+                    CalendarContract.Instances.TITLE,
+                ),
+                "(${CalendarContract.Instances.SELF_ATTENDEE_STATUS} IS NULL OR ${CalendarContract.Instances.SELF_ATTENDEE_STATUS} != ?)",
+                arrayOf(CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED.toString()),
+                "${CalendarContract.Instances.BEGIN} ASC",
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.EVENT_ID)
+                val beginCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.BEGIN)
+                val titleCol = cursor.getColumnIndexOrThrow(CalendarContract.Instances.TITLE)
+                var count = 0
+                while (cursor.moveToNext() && count < maxCount) {
+                    sb.append(cursor.getLong(idCol))
+                        .append(':')
+                        .append(cursor.getLong(beginCol))
+                        .append(':')
+                        .append(cursor.getString(titleCol)?.hashCode() ?: 0)
+                        .append(',')
+                    count++
+                }
+            }
+            sb.toString()
+        }.getOrNull()
 
         private fun loadRecentPhotos(context: Context, maxCount: Int): List<LivePhotoItem> {
             val result = mutableListOf<LivePhotoItem>()
@@ -678,6 +893,7 @@ class WinChairLiveContentProvider(
                             timeLabel = timeLabel,
                             colorArgb = colorArgb,
                             isAllDay = isAllDay,
+                            beginTimeMs = beginMs,
                         )
                     }
                 }
@@ -698,6 +914,7 @@ class WinChairLiveContentProvider(
             fallbackArt: Bitmap? = null,
             fallbackTitle: String? = null,
             fallbackArtist: String? = null,
+            skipBitmapExtraction: Boolean = false,
         ): LiveMediaInfo? = runCatching {
             val meta = controller.metadata
             val pb = controller.playbackState
@@ -711,11 +928,15 @@ class WinChairLiveContentProvider(
                 ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
                 ?: fallbackArtist
             val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM)
-            val rawArt = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-                ?: fallbackArt
-            val art = rawArt?.let { scaleDownIfNeeded(it, 512) }
+            val art = if (skipBitmapExtraction) {
+                fallbackArt
+            } else {
+                val rawArt = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                    ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                    ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+                    ?: fallbackArt
+                rawArt?.let { scaleDownIfNeeded(it, 512) }
+            }
             val durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
             val positionMs = pb?.position?.coerceAtLeast(0L) ?: 0L
             val actions = pb?.actions ?: 0L

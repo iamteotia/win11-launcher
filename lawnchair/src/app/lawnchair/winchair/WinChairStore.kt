@@ -4,9 +4,14 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
 /**
@@ -17,6 +22,10 @@ class WinChairStore private constructor(context: Context) {
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val ioDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -33,10 +42,13 @@ class WinChairStore private constructor(context: Context) {
     val recentLaunches: StateFlow<Map<String, Long>> = _recentLaunches.asStateFlow()
 
     fun updateSettings(transform: (WinChairSettings) -> WinChairSettings) {
-        val next = transform(_settings.value)
+        val current = _settings.value
+        val next = transform(current)
+        if (next == current) return
         _settings.value = next
-        prefs.edit {
-            putString(KEY_SETTINGS, json.encodeToString(next))
+        ioScope.launch {
+            val encoded = json.encodeToString(next)
+            prefs.edit { putString(KEY_SETTINGS, encoded) }
         }
     }
 
@@ -251,6 +263,14 @@ class WinChairStore private constructor(context: Context) {
         saveTiles(normalizeOrders(current))
     }
 
+    fun restoreTile(tile: WinChairTile) {
+        if (_tiles.value.any { it.id == tile.id }) return
+        val list = _tiles.value.sortedBy { it.order }.toMutableList()
+        val insertIndex = tile.order.coerceIn(0, list.size)
+        list.add(insertIndex, tile)
+        saveTiles(list)
+    }
+
     fun recordLaunch(componentKey: String) {
         val now = System.currentTimeMillis()
         val updated = _recentLaunches.value.toMutableMap()
@@ -262,8 +282,9 @@ class WinChairStore private constructor(context: Context) {
             updated
         }
         _recentLaunches.value = trimmed
-        prefs.edit {
-            putString(KEY_RECENTS, json.encodeToString(trimmed))
+        ioScope.launch {
+            val encoded = json.encodeToString(trimmed)
+            prefs.edit { putString(KEY_RECENTS, encoded) }
         }
     }
 
@@ -396,8 +417,9 @@ class WinChairStore private constructor(context: Context) {
     private fun saveTiles(list: List<WinChairTile>) {
         val normalized = normalizeOrders(list)
         _tiles.value = normalized
-        prefs.edit {
-            putString(KEY_TILES, json.encodeToString(normalized))
+        ioScope.launch {
+            val encoded = json.encodeToString(normalized)
+            prefs.edit { putString(KEY_TILES, encoded) }
         }
     }
 

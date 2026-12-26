@@ -25,6 +25,7 @@ import com.android.launcher3.model.data.AppInfo
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,11 +34,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Bridges Lawnchair's AllAppsStore (icon packs, themed icons, labels, work profile),
  * NotificationManager (NotificationListenerService), and hidden apps preferences into WinChair.
- * Also extracts Android 13+ monochrome vector glyphs for authentic Windows 10/11 Mobile tiles.
+ * Also extracts Android 13+ monochrome vector glyphs off the main thread for smooth 120Hz scrolling.
  */
 class WinChairAppsRepository(
     private val launcher: Launcher,
@@ -45,10 +47,13 @@ class WinChairAppsRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs2 = PreferenceManager2.getInstance(launcher)
     private val notificationManager = NotificationManager.INSTANCE.get(launcher)
+    private val cacheLock = Any()
     private val iconCache = LruCache<String, Bitmap>(220)
     private val monoCache = LruCache<String, Bitmap>(220)
     private val monoChecked = mutableSetOf<String>()
     private val installTimeCache = mutableMapOf<String, Long>()
+    private var refreshJob: Job? = null
+    private var lastRefreshMs = 0L
 
     private val _apps = MutableStateFlow<List<WinChairAppEntry>>(emptyList())
     val apps: StateFlow<List<WinChairAppEntry>> = _apps.asStateFlow()
@@ -60,7 +65,7 @@ class WinChairAppsRepository(
     val notifications: StateFlow<Map<String, PackageNotificationSummary>> = _notifications.asStateFlow()
 
     private val appsStoreListener = AllAppsStore.OnUpdateListener {
-        refreshApps()
+        refreshApps(force = true)
     }
 
     fun start() {
@@ -68,85 +73,100 @@ class WinChairAppsRepository(
 
         scope.launch {
             prefs2.hiddenApps.get().collectLatest { hidden ->
-                _hiddenKeys.value = hidden
-                refreshApps()
+                if (_hiddenKeys.value != hidden) {
+                    _hiddenKeys.value = hidden
+                    refreshApps(force = true)
+                }
             }
         }
 
         scope.launch {
             notificationManager.notifications.collectLatest { sbns ->
-                _notifications.value = summarizeNotifications(sbns)
+                val summary = withContext(Dispatchers.Default) {
+                    summarizeNotifications(sbns)
+                }
+                if (summary != _notifications.value) {
+                    _notifications.value = summary
+                }
             }
         }
 
-        refreshApps()
+        refreshApps(force = true)
     }
 
     fun stop() {
         launcher.appsView?.appsStore?.removeUpdateListener(appsStoreListener)
+        refreshJob?.cancel()
         scope.cancel()
     }
 
-    fun refreshApps() {
-        val rawApps = launcher.appsView?.appsStore?.apps ?: return
+    fun refreshApps(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && _apps.value.isNotEmpty() && now - lastRefreshMs < 15_000L) return
+        val rawSnapshot = launcher.appsView?.appsStore?.apps?.toList() ?: return
         val hidden = _hiddenKeys.value
         val myUser = Process.myUserHandle()
+        lastRefreshMs = now
 
-        val entries = rawApps.mapNotNull { info ->
-            val component = info.componentName ?: return@mapNotNull null
-            val key = info.toComponentKey().toString()
-            val label = (info.title?.toString()?.trim()).takeUnless { it.isNullOrEmpty() }
-                ?: component.packageName
-            val section = computeSectionKey(label)
-            val bitmap = resolveIconBitmap(info, key)
-            val monoBitmap = resolveMonochromeGlyph(component, key)
-            val installTime = installTimeCache[component.packageName] ?: 0L
-
-            WinChairAppEntry(
-                componentKey = key,
-                packageName = component.packageName,
-                className = component.className,
-                label = label,
-                sectionKey = section,
-                iconBitmap = bitmap,
-                monoIconBitmap = monoBitmap,
-                firstInstallTime = installTime,
-                isHidden = key in hidden,
-                isWorkProfile = info.user != myUser,
-                itemInfoRef = info,
-            )
-        }.sortedWith(
-            compareBy<WinChairAppEntry>(
-                { if (it.sectionKey == "#") 0 else 1 },
-                { it.sectionKey },
-                { it.label.lowercase(Locale.getDefault()) },
-            ),
-        )
-
-        _apps.value = entries
-
-        // Seed Start layout once Lawnchair's AllAppsStore emits real apps.
-        WinChairStore.getInstance(launcher).seedDefaultTilesIfNeeded(entries)
-
-        // Load install times asynchronously so Recently Installed stays accurate without jank.
-        val missingPackages = entries.map { it.packageName }.distinct().filter { it !in installTimeCache }
-        if (missingPackages.isNotEmpty()) {
-            scope.launch(Dispatchers.IO) {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            val entries = withContext(Dispatchers.Default) {
                 val pm = launcher.packageManager
-                val loaded = mutableMapOf<String, Long>()
-                for (pkg in missingPackages) {
-                    loaded[pkg] = runCatching {
-                        pm.getPackageInfo(pkg, 0).firstInstallTime
-                    }.getOrDefault(0L)
-                }
-                scope.launch(Dispatchers.Main.immediate) {
-                    installTimeCache.putAll(loaded)
-                    _apps.value = _apps.value.map { entry ->
-                        val t = installTimeCache[entry.packageName] ?: entry.firstInstallTime
-                        if (t != entry.firstInstallTime) entry.copy(firstInstallTime = t) else entry
+                // Load any missing install times in the same background pass so we only emit once.
+                val missingPackages = rawSnapshot
+                    .mapNotNull { it.componentName?.packageName }
+                    .distinct()
+                    .filter { pkg -> synchronized(cacheLock) { pkg !in installTimeCache } }
+                if (missingPackages.isNotEmpty()) {
+                    val loaded = HashMap<String, Long>(missingPackages.size)
+                    for (pkg in missingPackages) {
+                        loaded[pkg] = runCatching {
+                            pm.getPackageInfo(pkg, 0).firstInstallTime
+                        }.getOrDefault(0L)
+                    }
+                    synchronized(cacheLock) {
+                        installTimeCache.putAll(loaded)
                     }
                 }
+
+                rawSnapshot.mapNotNull { info ->
+                    val component = info.componentName ?: return@mapNotNull null
+                    val key = info.toComponentKey().toString()
+                    val label = (info.title?.toString()?.trim()).takeUnless { it.isNullOrEmpty() }
+                        ?: component.packageName
+                    val section = computeSectionKey(label)
+                    val bitmap = resolveIconBitmap(info, key)
+                    val monoBitmap = resolveMonochromeGlyph(component, key)
+                    val installTime = synchronized(cacheLock) { installTimeCache[component.packageName] ?: 0L }
+
+                    WinChairAppEntry(
+                        componentKey = key,
+                        packageName = component.packageName,
+                        className = component.className,
+                        label = label,
+                        sectionKey = section,
+                        iconBitmap = bitmap,
+                        monoIconBitmap = monoBitmap,
+                        firstInstallTime = installTime,
+                        isHidden = key in hidden,
+                        isWorkProfile = info.user != myUser,
+                        itemInfoRef = info,
+                    )
+                }.sortedWith(
+                    compareBy<WinChairAppEntry>(
+                        { if (it.sectionKey == "#") 0 else 1 },
+                        { it.sectionKey },
+                        { it.label.lowercase(Locale.getDefault()) },
+                    ),
+                )
             }
+
+            if (entries != _apps.value) {
+                _apps.value = entries
+            }
+
+            // Seed Start layout once Lawnchair's AllAppsStore emits real apps.
+            WinChairStore.getInstance(launcher).seedDefaultTilesIfNeeded(entries)
         }
     }
 
@@ -220,7 +240,7 @@ class WinChairAppsRepository(
     private fun resolveIconBitmap(info: AppInfo, key: String): Bitmap? {
         val isLowRes = info.bitmap === BitmapInfo.LOW_RES_INFO || info.bitmap.icon.width <= 1
         if (!isLowRes) {
-            iconCache.get(key)?.let { return it }
+            synchronized(cacheLock) { iconCache.get(key) }?.let { return it }
         }
         val bmp = runCatching {
             val drawable = info.newIcon(launcher)
@@ -245,7 +265,7 @@ class WinChairAppsRepository(
             }.getOrNull()
         }
         if (bmp != null && !isLowRes) {
-            iconCache.put(key, bmp)
+            synchronized(cacheLock) { iconCache.put(key, bmp) }
         }
         return bmp
     }
@@ -256,9 +276,11 @@ class WinChairAppsRepository(
      */
     private fun resolveMonochromeGlyph(component: ComponentName, key: String): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        monoCache.get(key)?.let { return it }
-        if (key in monoChecked) return null
-        monoChecked.add(key)
+        synchronized(cacheLock) {
+            monoCache.get(key)?.let { return it }
+            if (key in monoChecked) return null
+            monoChecked.add(key)
+        }
 
         val bmp = runCatching {
             val pm = launcher.packageManager
@@ -278,7 +300,7 @@ class WinChairAppsRepository(
         }.getOrNull()
 
         if (bmp != null) {
-            monoCache.put(key, bmp)
+            synchronized(cacheLock) { monoCache.put(key, bmp) }
         }
         return bmp
     }

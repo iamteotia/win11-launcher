@@ -2,6 +2,7 @@ package app.lawnchair.winchair
 
 import android.appwidget.AppWidgetManager
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -17,6 +18,7 @@ import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -107,6 +109,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Widgets
@@ -118,6 +121,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -139,6 +143,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -147,7 +152,9 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -172,7 +179,20 @@ import app.lawnchair.wallpaper.WallpaperManagerCompat
 import com.android.launcher3.Launcher
 import com.android.launcher3.widget.LauncherAppWidgetProviderInfo
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private data class WinChairUndoAction(
+    val id: Long,
+    val message: String,
+    val pendingDeleteWidgetId: Int = -1,
+    val onUndo: () -> Unit,
+)
+
+@Composable
+private fun rememberImageBitmap(bitmap: Bitmap?): ImageBitmap? =
+    remember(bitmap) { bitmap?.asImageBitmap() }
 
 @Composable
 fun WinChairHomeScreen(
@@ -181,6 +201,7 @@ fun WinChairHomeScreen(
     repository: WinChairAppsRepository,
     liveContentProvider: WinChairLiveContentProvider,
     pagerState: PagerState,
+    isOverlayVisible: Boolean = true,
     editMode: Boolean,
     onEditModeChange: (Boolean) -> Unit,
     showAlphabetJump: Boolean,
@@ -199,7 +220,13 @@ fun WinChairHomeScreen(
     val recentLaunches by store.recentLaunches.collectAsState()
     val apps by repository.apps.collectAsState()
     val notifications by repository.notifications.collectAsState()
-    val liveStatus by rememberDeviceLiveStatus(settings.liveRefreshIntervalSeconds)
+    val isStartActive by remember(isOverlayVisible, pagerState) {
+        derivedStateOf { isOverlayVisible && pagerState.currentPage == 0 }
+    }
+    val liveStatus by rememberDeviceLiveStatus(
+        refreshIntervalSeconds = settings.liveRefreshIntervalSeconds,
+        isActive = isStartActive,
+    )
     val liveSnapshot by liveContentProvider.snapshot.collectAsState()
     val liveMedia by liveContentProvider.media.collectAsState()
     val mediaByPackage by liveContentProvider.mediaByPackage.collectAsState()
@@ -233,6 +260,31 @@ fun WinChairHomeScreen(
     var showBuiltInPicker by remember { mutableStateOf(false) }
     var focusSearchTrigger by remember { mutableStateOf(0) }
     var isStartScrolling by remember { mutableStateOf(false) }
+    var undoAction by remember { mutableStateOf<WinChairUndoAction?>(null) }
+
+    fun postUndo(action: WinChairUndoAction) {
+        // If replacing a previous unpinned widget's undo window, finalize deleting the older widget ID.
+        undoAction?.pendingDeleteWidgetId?.takeIf { it > 0 }?.let { onRemoveWidgetId(it) }
+        undoAction = action
+    }
+
+    // Auto-dismiss Undo pill after 4.5s and finalize any deferred widget ID deletion.
+    LaunchedEffect(undoAction?.id) {
+        val current = undoAction ?: return@LaunchedEffect
+        delay(4_500L)
+        if (undoAction?.id == current.id) {
+            if (current.pendingDeleteWidgetId > 0) {
+                onRemoveWidgetId(current.pendingDeleteWidgetId)
+            }
+            undoAction = null
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            undoAction?.pendingDeleteWidgetId?.takeIf { it > 0 }?.let { onRemoveWidgetId(it) }
+        }
+    }
 
     val appsByKey = remember(apps) { apps.associateBy { it.componentKey } }
     val pinnedKeys = remember(tiles) {
@@ -258,6 +310,24 @@ fun WinChairHomeScreen(
     val safeBottomPadding = WindowInsets.navigationBars.union(WindowInsets.ime)
         .asPaddingValues()
         .calculateBottomPadding()
+
+    fun unpinTileWithUndo(tileId: String) {
+        if (expandedFolderId == tileId) onExpandedFolderIdChange(null)
+        val removed = store.unpinTile(tileId) ?: return
+        val label = removed.customLabel?.takeIf { it.isNotBlank() }
+            ?: removed.componentKey?.let { appsByKey[it]?.label }
+            ?: removed.packageName?.substringAfterLast('.')
+            ?: "tile"
+        val widgetId = if (removed.kind == TileKind.WIDGET && removed.appWidgetId > 0) removed.appWidgetId else -1
+        postUndo(
+            WinChairUndoAction(
+                id = System.nanoTime(),
+                message = "Unpinned $label",
+                pendingDeleteWidgetId = widgetId,
+                onUndo = { store.restoreTile(removed) },
+            ),
+        )
+    }
 
     Box(
         modifier = modifier
@@ -288,6 +358,7 @@ fun WinChairHomeScreen(
                     settings = settings,
                     globalAccent = globalAccent,
                     editMode = editMode,
+                    isStartActive = isStartActive,
                     topPadding = safeTopPadding,
                     bottomPadding = safeBottomPadding,
                     onEnterEditMode = { onEditModeChange(true) },
@@ -300,14 +371,16 @@ fun WinChairHomeScreen(
                     onManageFolderApps = { folder -> managingFolderTile = folder },
                     onRemoveAppFromFolder = { folderId, app ->
                         store.removeAppFromFolder(folderId, app.componentKey)
+                        val folderName = tiles.firstOrNull { it.id == folderId }?.customLabel?.takeIf { it.isNotBlank() } ?: "Folder"
+                        postUndo(
+                            WinChairUndoAction(
+                                id = System.nanoTime(),
+                                message = "Removed ${app.label} from $folderName",
+                                onUndo = { store.addAppToFolder(folderId, app.componentKey) },
+                            ),
+                        )
                     },
-                    onUnpinTile = { tileId ->
-                        if (expandedFolderId == tileId) onExpandedFolderIdChange(null)
-                        val removed = store.unpinTile(tileId)
-                        if (removed != null && removed.kind == TileKind.WIDGET && removed.appWidgetId > 0) {
-                            onRemoveWidgetId(removed.appWidgetId)
-                        }
-                    },
+                    onUnpinTile = { tileId -> unpinTileWithUndo(tileId) },
                     onToggleFlashlight = { liveContentProvider.toggleFlashlight() },
                     onRequestPermissions = onRequestPermissions,
                     onEnableNotificationAccess = {
@@ -361,7 +434,7 @@ fun WinChairHomeScreen(
         }
 
         // Subtle bottom vignette + slim frosted pill indicator (fades slightly while scrolling)
-        if (!editMode && pagerState.currentPage == 0) {
+        if (!editMode && pagerState.currentPage == 0 && undoAction == null) {
             val pillAlpha by animateFloatAsState(
                 targetValue = if (isStartScrolling) 0.32f else 1f,
                 animationSpec = tween(durationMillis = 220),
@@ -402,6 +475,72 @@ fun WinChairHomeScreen(
                                     if (active) Color.White else Color.White.copy(alpha = 0.36f),
                                 ),
                         )
+                    }
+                }
+            }
+        }
+
+        // Frosted Fluent Undo Pill for unpinning tiles or removing folder apps
+        AnimatedVisibility(
+            visible = undoAction != null,
+            enter = slideInVertically { it / 2 } + fadeIn(tween(180)),
+            exit = slideOutVertically { it / 2 } + fadeOut(tween(160)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = safeBottomPadding + if (editMode) 82.dp else 16.dp)
+                .zIndex(40f),
+        ) {
+            undoAction?.let { action ->
+                Surface(
+                    color = Color(0xF0181C24),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.9.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = action.message,
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(globalAccent.copy(alpha = 0.24f))
+                                .border(0.7.dp, globalAccent.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    action.onUndo()
+                                    undoAction = null
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Undo,
+                                contentDescription = "Undo",
+                                tint = globalAccent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "UNDO",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
             }
@@ -500,13 +639,7 @@ fun WinChairHomeScreen(
             onSave = { size, label, accent, showLive ->
                 store.customizeTile(tile.id, size, label, accent, showLive)
             },
-            onUnpin = {
-                if (expandedFolderId == tile.id) onExpandedFolderIdChange(null)
-                val removed = store.unpinTile(tile.id)
-                if (removed != null && removed.kind == TileKind.WIDGET && removed.appWidgetId > 0) {
-                    onRemoveWidgetId(removed.appWidgetId)
-                }
-            },
+            onUnpin = { unpinTileWithUndo(tile.id) },
             onManageFolderApps = if (tile.kind == TileKind.FOLDER) {
                 { managingFolderTile = tile }
             } else {
@@ -593,6 +726,7 @@ private fun StartLiveTilePage(
     settings: WinChairSettings,
     globalAccent: Color,
     editMode: Boolean,
+    isStartActive: Boolean,
     topPadding: Dp,
     bottomPadding: Dp,
     onEnterEditMode: () -> Unit,
@@ -629,6 +763,8 @@ private fun StartLiveTilePage(
     val sidePaddingPx = with(density) { sidePadding.toPx() }
     val gapPx = with(density) { gap.toPx() }
     val topInsetPx = with(density) { (topPadding + 10.dp).toPx() }
+    val edgeScrollZonePx = with(density) { 96.dp.toPx() }
+    val bottomClearPx = with(density) { (bottomPadding + 68.dp).toPx() }
     val columns = settings.columns.coerceIn(4, 6)
 
     // In-memory drag preview prevents SharedPreferences/JSON thrashing & UI hangs during drag!
@@ -637,6 +773,7 @@ private fun StartLiveTilePage(
     var dragStartBaseX by remember { mutableFloatStateOf(0f) }
     var dragStartBaseY by remember { mutableFloatStateOf(0f) }
     var rawDragTotal by remember { mutableStateOf(Offset.Zero) }
+    var lastDragScreenY by remember { mutableFloatStateOf(-1f) }
     var lastSwapTargetId by remember { mutableStateOf<String?>(null) }
     var lastSwapTimeMs by remember { mutableLongStateOf(0L) }
 
@@ -645,6 +782,8 @@ private fun StartLiveTilePage(
     var drawerHeightPx by remember { mutableFloatStateOf(0f) }
     var viewportWidthPx by remember { mutableFloatStateOf(0f) }
     var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+    var gridRootLeftPx by remember { mutableFloatStateOf(sidePaddingPx) }
+    var gridRootTopPx by remember { mutableFloatStateOf(topInsetPx) }
 
     val activeTiles = dragPreviewTiles ?: tiles
     val packed = remember(activeTiles, columns) {
@@ -662,6 +801,7 @@ private fun StartLiveTilePage(
         draggingTileId = null
         dragPreviewTiles = null
         rawDragTotal = Offset.Zero
+        lastDragScreenY = -1f
         lastSwapTargetId = null
         lastSwapTimeMs = 0L
         if (commit && wasDragging && pending != null) {
@@ -675,6 +815,35 @@ private fun StartLiveTilePage(
             resetDragState(commit = false)
         } else {
             onExpandedFolderIdChange(null)
+        }
+    }
+
+    // Smooth edge auto-scroll when dragging a tile near the top or bottom of the Start viewport.
+    LaunchedEffect(draggingTileId) {
+        val activeId = draggingTileId ?: return@LaunchedEffect
+        while (draggingTileId == activeId) {
+            val screenY = lastDragScreenY
+            val speed = when {
+                screenY in 0f..edgeScrollZonePx && scrollState.value > 0 -> {
+                    -18f * ((edgeScrollZonePx - screenY) / edgeScrollZonePx).coerceIn(0f, 1.2f)
+                }
+                viewportHeightPx > edgeScrollZonePx &&
+                    screenY >= viewportHeightPx - edgeScrollZonePx &&
+                    scrollState.value < scrollState.maxValue -> {
+                    18f * ((screenY - (viewportHeightPx - edgeScrollZonePx)) / edgeScrollZonePx).coerceIn(0f, 1.2f)
+                }
+                else -> 0f
+            }
+            if (kotlin.math.abs(speed) > 0.5f) {
+                val prev = scrollState.value
+                val target = (prev + speed.roundToInt()).coerceIn(0, scrollState.maxValue)
+                scrollState.scrollTo(target)
+                val actualDelta = (target - prev).toFloat()
+                if (actualDelta != 0f) {
+                    dragStartBaseY += actualDelta
+                }
+            }
+            delay(16L)
         }
     }
 
@@ -712,17 +881,38 @@ private fun StartLiveTilePage(
             packed.placements.firstOrNull { it.tile.id == expandedFolderId && it.tile.kind == TileKind.FOLDER }
         }
     }
+    var lastExpandedPlacement by remember { mutableStateOf<WinChairTileGridEngine.PlacedTile?>(null) }
+    if (expandedPlacement != null) {
+        lastExpandedPlacement = expandedPlacement
+    }
     val expandedBottomRow = expandedPlacement?.let { it.row + it.spanY }
     val drawerSpacerPx by animateFloatAsState(
         targetValue = if (expandedPlacement != null && drawerHeightPx > 0f) drawerHeightPx + gapPx else 0f,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
         label = "folderDrawerSpacer",
     )
+    val activeDrawerPlacement = expandedPlacement ?: if (drawerSpacerPx > 2f) lastExpandedPlacement else null
+
+    // Gently bring an opened Live Folder drawer fully into view if it opens near the bottom edge.
+    LaunchedEffect(expandedFolderId, drawerHeightPx, unitPxCached) {
+        val fp = expandedPlacement ?: return@LaunchedEffect
+        if (drawerHeightPx <= 0f || unitPxCached <= 0f || viewportHeightPx <= 0f) return@LaunchedEffect
+        val stepPx = unitPxCached + gapPx
+        val drawerBottomPx = gridRootTopPx + (fp.row + fp.spanY) * stepPx + drawerHeightPx + bottomClearPx
+        val visibleBottomPx = scrollState.value + viewportHeightPx
+        if (drawerBottomPx > visibleBottomPx) {
+            val neededScroll = (drawerBottomPx - viewportHeightPx).roundToInt()
+                .coerceIn(0, scrollState.maxValue)
+            scrollState.animateScrollTo(
+                neededScroll,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
+            )
+        }
+    }
 
     // Keep drag state safe with rememberUpdatedState so pointerInput never restarts mid-drag!
     val currentPlacements by rememberUpdatedState(packed.placements)
     val currentActiveTiles by rememberUpdatedState(activeTiles)
-    val currentHeaderHeightPx by rememberUpdatedState(if (settings.showStartHeader) headerHeightPx else 0f)
 
     Box(
         modifier = Modifier
@@ -785,7 +975,12 @@ private fun StartLiveTilePage(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(totalHeightDp),
+                            .height(totalHeightDp)
+                            .onGloballyPositioned { coords ->
+                                val pos = coords.positionInRoot()
+                                gridRootLeftPx = pos.x
+                                gridRootTopPx = pos.y + scrollState.value
+                            },
                     ) {
                         packed.placements.forEach { placement ->
                             val tile = placement.tile
@@ -869,6 +1064,7 @@ private fun StartLiveTilePage(
                                                         dragStartBaseX = latestBaseX
                                                         dragStartBaseY = latestBaseY
                                                         rawDragTotal = Offset.Zero
+                                                        lastDragScreenY = -1f
                                                         lastSwapTargetId = null
                                                         lastSwapTimeMs = 0L
                                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -882,9 +1078,6 @@ private fun StartLiveTilePage(
                                                     onDrag = { change, dragAmount ->
                                                         change.consume()
                                                         rawDragTotal += dragAmount
-                                                        val now = System.currentTimeMillis()
-                                                        if (now - lastSwapTimeMs < 150L) return@detectDragGestures
-
                                                         val p = currentPlacements.firstOrNull { it.tile.id == tile.id }
                                                             ?: return@detectDragGestures
                                                         val step = unitPx + gapPx
@@ -892,6 +1085,10 @@ private fun StartLiveTilePage(
                                                         val dragH = p.spanY * unitPx + (p.spanY - 1) * gapPx
                                                         val centerX = dragStartBaseX + rawDragTotal.x + dragW / 2f
                                                         val centerY = dragStartBaseY + rawDragTotal.y + dragH / 2f
+                                                        lastDragScreenY = gridRootTopPx - scrollState.value + centerY
+
+                                                        val now = System.currentTimeMillis()
+                                                        if (now - lastSwapTimeMs < 150L) return@detectDragGestures
 
                                                         val target = currentPlacements.firstOrNull { other ->
                                                             if (other.tile.id == tile.id) return@firstOrNull false
@@ -946,15 +1143,16 @@ private fun StartLiveTilePage(
                                         tileHeightDp = tileH,
                                         tileWallpaper = tileWallpaper,
                                         tileOriginXProvider = {
-                                            sidePaddingPx + if (isDragging) dragStartBaseX + rawDragTotal.x else animatedX
+                                            gridRootLeftPx + if (isDragging) dragStartBaseX + rawDragTotal.x else animatedX
                                         },
                                         tileOriginYProvider = {
-                                            topInsetPx + currentHeaderHeightPx + if (isDragging) dragStartBaseY + rawDragTotal.y else animatedY
+                                            gridRootTopPx + if (isDragging) dragStartBaseY + rawDragTotal.y else animatedY
                                         },
                                         scrollYProvider = { scrollState.value },
                                         viewportWidthPx = viewportWidthPx,
                                         viewportHeightPx = viewportHeightPx,
                                         isExpandedFolder = expandedFolderId == tile.id,
+                                        isStartActive = isStartActive,
                                         settings = settings,
                                         globalAccent = globalAccent,
                                         editMode = editMode,
@@ -1093,17 +1291,29 @@ private fun StartLiveTilePage(
                         }
 
                         // Inline Windows 10 Mobile expanding Live Folder drawer directly under the folder row!
-                        expandedPlacement?.let { fp ->
+                        activeDrawerPlacement?.let { fp ->
                             val folderTile = fp.tile
                             val folderApps = remember(folderTile.folderAppKeys, appsByKey) {
                                 folderTile.folderAppKeys.mapNotNull { key -> appsByKey[key] }
                             }
                             val drawerTopPx = (fp.row + fp.spanY) * stepPx
+                            val openProgress = if (expandedPlacement != null && drawerHeightPx <= 1f) {
+                                1f
+                            } else if (drawerHeightPx > 1f) {
+                                (drawerSpacerPx / (drawerHeightPx + gapPx)).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(0, drawerTopPx.roundToInt()) }
                                     .fillMaxWidth()
                                     .zIndex(15f)
+                                    .graphicsLayer {
+                                        alpha = openProgress
+                                        scaleY = 0.90f + 0.10f * openProgress
+                                        transformOrigin = TransformOrigin(0.5f, 0f)
+                                    }
                                     .onSizeChanged { drawerHeightPx = it.height.toFloat() },
                             ) {
                                 FolderExpandedDrawer(
@@ -1468,6 +1678,7 @@ private fun LiveTileCard(
     viewportWidthPx: Float,
     viewportHeightPx: Float,
     isExpandedFolder: Boolean,
+    isStartActive: Boolean,
     settings: WinChairSettings,
     globalAccent: Color,
     editMode: Boolean,
@@ -1624,9 +1835,10 @@ private fun LiveTileCard(
             .background(tileBackgroundBrush)
             .drawBehind {
                 // Draw-phase tile-only AMOLED wallpaper cutout (ZERO recompositions while scrolling!)
-                if (useTileWallpaper && tileWallpaper != null && viewportWidthPx > 1f && viewportHeightPx > 1f) {
-                    val imgW = tileWallpaper.width.toFloat()
-                    val imgH = tileWallpaper.height.toFloat()
+                val wp = tileWallpaper
+                if (useTileWallpaper && wp != null && viewportWidthPx > 1f && viewportHeightPx > 1f) {
+                    val imgW = wp.width.toFloat()
+                    val imgH = wp.height.toFloat()
                     val parallaxExtra = if (settings.tileWallpaperParallax) viewportHeightPx * 0.22f else 0f
                     val targetH = viewportHeightPx + parallaxExtra
                     val scale = maxOf(viewportWidthPx / imgW, targetH / imgH)
@@ -1645,7 +1857,7 @@ private fun LiveTileCard(
                     val dstX = (centerCropX - originX).roundToInt()
                     val dstY = (centerCropY - originY - parallaxShift).roundToInt()
                     drawImage(
-                        image = tileWallpaper,
+                        image = wp,
                         dstOffset = IntOffset(dstX, dstY),
                         dstSize = IntSize(drawW.roundToInt(), drawH.roundToInt()),
                     )
@@ -1685,6 +1897,7 @@ private fun LiveTileCard(
                 tickCount = liveStatus.tickCount + phaseOffset,
                 size = tile.size,
                 label = displayLabel,
+                isStartActive = isStartActive,
             )
 
             TileKind.CONTACTS -> ContactsLiveTileContent(
@@ -1712,6 +1925,7 @@ private fun LiveTileCard(
                 accentColor = baseColor,
                 hasNotificationAccess = hasNotificationAccess,
                 showControls = !editMode,
+                isStartActive = isStartActive,
                 onPlayPause = { onMediaPlayPause(liveMedia?.packageName) },
                 onNext = { onMediaNext(liveMedia?.packageName) },
                 onPrev = { onMediaPrev(liveMedia?.packageName) },
@@ -1736,6 +1950,7 @@ private fun LiveTileCard(
                 label = displayLabel,
                 tickCount = liveStatus.tickCount + phaseOffset,
                 useMonochrome = settings.monochromeTileIcons,
+                cornerRadiusDp = settings.cornerRadiusDp,
                 isExpanded = isExpandedFolder,
                 hideLabel = editMode,
             )
@@ -1774,6 +1989,7 @@ private fun LiveTileCard(
                             tickCount = liveStatus.tickCount + phaseOffset,
                             size = tile.size,
                             label = displayLabel,
+                            isStartActive = isStartActive,
                         )
                     }
 
@@ -1813,6 +2029,7 @@ private fun LiveTileCard(
                             accentColor = baseColor,
                             hasNotificationAccess = hasNotificationAccess,
                             showControls = !editMode,
+                            isStartActive = isStartActive,
                             onPlayPause = { onMediaPlayPause(mediaForApp.packageName) },
                             onNext = { onMediaNext(mediaForApp.packageName) },
                             onPrev = { onMediaPrev(mediaForApp.packageName) },
@@ -2076,10 +2293,12 @@ private fun AppTileIconContent(
         TileSize.LARGE -> if (useMonochrome && appEntry?.monoIconBitmap != null) 96.dp else 82.dp
     }
 
+    val activeImage = rememberImageBitmap(activeBitmap)
+
     Box(modifier = Modifier.fillMaxSize()) {
-        if (activeBitmap != null) {
+        if (activeImage != null) {
             Image(
-                bitmap = activeBitmap.asImageBitmap(),
+                bitmap = activeImage,
                 contentDescription = label,
                 modifier = Modifier
                     .size(iconSize)
@@ -2144,7 +2363,11 @@ private fun ClockLiveTileContent(
                         },
                         fontWeight = FontWeight.Light,
                         letterSpacing = (-1.5).sp,
-                        lineHeight = 52.sp,
+                        lineHeight = when (size) {
+                            TileSize.WIDE -> 52.sp
+                            TileSize.LARGE -> 68.sp
+                            else -> 34.sp
+                        },
                     )
                     if (liveStatus.amPmText.isNotEmpty()) {
                         Text(
@@ -2374,6 +2597,7 @@ private fun FluentProgressBar(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
+    val clamped = fraction.coerceIn(0f, 1f)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -2383,8 +2607,11 @@ private fun FluentProgressBar(
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                .fillMaxHeight()
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = clamped
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
                 .clip(CircleShape)
                 .background(color),
         )
@@ -2398,21 +2625,45 @@ private fun PhotosLiveTileContent(
     tickCount: Long,
     size: TileSize,
     label: String,
+    isStartActive: Boolean = true,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         if (hasPermission && photos.isNotEmpty()) {
             val activeIndex = ((tickCount % photos.size.toLong()).toInt() + photos.size) % photos.size
+            val activePhoto = photos[activeIndex]
             Crossfade(
-                targetState = photos[activeIndex],
+                targetState = activePhoto,
                 animationSpec = tween(durationMillis = 650),
                 label = "photosTile",
             ) { item ->
-                Image(
-                    bitmap = item.thumbnail.asImageBitmap(),
-                    contentDescription = label,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                val img = rememberImageBitmap(item.thumbnail)
+                if (img != null) {
+                    val drift = if (isStartActive) {
+                        val transition = rememberInfiniteTransition(label = "photoDrift_${item.id}")
+                        transition.animateFloat(
+                            initialValue = 1.0f,
+                            targetValue = 1.07f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 9_000, easing = LinearEasing),
+                                repeatMode = RepeatMode.Reverse,
+                            ),
+                            label = "photoScale_${item.id}",
+                        ).value
+                    } else {
+                        1.0f
+                    }
+                    Image(
+                        bitmap = img,
+                        contentDescription = label,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = drift
+                                scaleY = drift
+                            },
+                    )
+                }
             }
             if (size != TileSize.SMALL) {
                 Box(
@@ -2522,9 +2773,10 @@ private fun ContactsLiveTileContent(
                                     animationSpec = tween(durationMillis = 550),
                                     label = "peopleCell_$cellIndex",
                                 ) { item ->
-                                    if (item.photoBitmap != null) {
+                                    val photoImg = rememberImageBitmap(item.photoBitmap)
+                                    if (photoImg != null) {
                                         Image(
-                                            bitmap = item.photoBitmap.asImageBitmap(),
+                                            bitmap = photoImg,
                                             contentDescription = item.displayName,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),
@@ -2611,6 +2863,18 @@ private fun ContactsLiveTileContent(
     }
 }
 
+private fun eventCountdownLabel(ev: LiveCalendarEvent): String? {
+    if (ev.isAllDay || ev.beginTimeMs <= 0L) return null
+    val diffMs = ev.beginTimeMs - System.currentTimeMillis()
+    val diffMin = diffMs / 60_000L
+    return when {
+        diffMin in -60..0 -> "Now"
+        diffMin in 1..59 -> "In ${diffMin}m"
+        diffMin in 60..(6 * 60) -> "In ${diffMin / 60}h"
+        else -> null
+    }
+}
+
 @Composable
 private fun CalendarLiveTileContent(
     liveStatus: DeviceLiveStatus,
@@ -2656,23 +2920,44 @@ private fun CalendarLiveTileContent(
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        Text(
-                            text = liveStatus.dayNumber,
-                            color = Color.White,
-                            fontSize = 36.sp,
-                            fontWeight = FontWeight.Light,
-                            lineHeight = 36.sp,
-                        )
-                        Text(
-                            text = liveStatus.dayShort,
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(bottom = 5.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = liveStatus.dayNumber,
+                                color = Color.White,
+                                fontSize = 36.sp,
+                                fontWeight = FontWeight.Light,
+                                lineHeight = 36.sp,
+                            )
+                            Text(
+                                text = liveStatus.dayShort,
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(bottom = 5.dp),
+                            )
+                        }
+                        if (hasPermission && events.isNotEmpty()) {
+                            eventCountdownLabel(events.first())?.let { pill ->
+                                Text(
+                                    text = pill,
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.34f))
+                                        .border(0.6.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                     }
 
                     if (hasPermission && events.isNotEmpty()) {
@@ -2762,10 +3047,12 @@ private fun CalendarLiveTileContent(
                         if (hasPermission && events.isNotEmpty()) {
                             val maxEvents = if (size == TileSize.LARGE) 4 else 2
                             events.take(maxEvents).forEach { ev ->
+                                val countdown = eventCountdownLabel(ev)
                                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Box(
                                             modifier = Modifier
@@ -2780,7 +3067,20 @@ private fun CalendarLiveTileContent(
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
                                         )
+                                        if (countdown != null) {
+                                            Text(
+                                                text = countdown,
+                                                color = Color.White,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.32f))
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                            )
+                                        }
                                     }
                                     Text(
                                         text = ev.timeLabel,
@@ -2831,35 +3131,42 @@ private fun MediaLiveTileContent(
     accentColor: Color,
     hasNotificationAccess: Boolean,
     showControls: Boolean = true,
+    isStartActive: Boolean = true,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
     onEnableAccess: () -> Unit,
 ) {
-    // Tick playback progress locally once per second ONLY while actively playing.
+    // Tick playback progress locally once per second ONLY while actively playing & visible.
     var nowMs by remember(media?.packageName, media?.title, media?.isPlaying, media?.updatedAtMs) {
         mutableLongStateOf(System.currentTimeMillis())
     }
-    LaunchedEffect(media?.isPlaying, media?.durationMs, media?.title) {
-        if (media != null && media.isPlaying && media.durationMs > 0L) {
+    LaunchedEffect(media?.isPlaying, media?.durationMs, media?.title, isStartActive) {
+        if (isStartActive && media != null && media.isPlaying && media.durationMs > 0L) {
             while (true) {
-                kotlinx.coroutines.delay(1_000L)
+                delay(1_000L)
                 nowMs = System.currentTimeMillis()
             }
         }
     }
 
-    val progressFraction = if (media != null && media.durationMs > 0L) {
+    val currentPosMs = if (media != null && media.durationMs > 0L) {
         val elapsed = if (media.isPlaying) (nowMs - media.updatedAtMs).coerceAtLeast(0L) else 0L
-        ((media.positionMs + elapsed).toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f)
+        (media.positionMs + elapsed).coerceIn(0L, media.durationMs)
+    } else {
+        0L
+    }
+    val progressFraction = if (media != null && media.durationMs > 0L) {
+        (currentPosMs.toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
+    val albumArtImg = rememberImageBitmap(media?.albumArt)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (media?.albumArt != null) {
+        if (albumArtImg != null && media != null) {
             Image(
-                bitmap = media.albumArt.asImageBitmap(),
+                bitmap = albumArtImg,
                 contentDescription = media.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -2926,7 +3233,7 @@ private fun MediaLiveTileContent(
         } else if (size == TileSize.SMALL) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (media.isPlaying) {
-                    AnimatedEqualizerBars(color = Color.White, barHeightMax = 20.dp)
+                    AnimatedEqualizerBars(color = Color.White, barHeightMax = 20.dp, animate = isStartActive)
                 } else {
                     Icon(
                         imageVector = Icons.Rounded.MusicNote,
@@ -2948,9 +3255,9 @@ private fun MediaLiveTileContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Top,
                 ) {
-                    if (media.albumArt != null) {
+                    if (albumArtImg != null) {
                         Image(
-                            bitmap = media.albumArt.asImageBitmap(),
+                            bitmap = albumArtImg,
                             contentDescription = media.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -2972,7 +3279,7 @@ private fun MediaLiveTileContent(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (media.isPlaying) {
-                            AnimatedEqualizerBars(color = Color(0xFF7EE787), barHeightMax = 11.dp)
+                            AnimatedEqualizerBars(color = Color(0xFF7EE787), barHeightMax = 11.dp, animate = isStartActive)
                         } else {
                             Text(
                                 text = if (media.isLastPlayed) "RECENT" else "PAUSED",
@@ -3055,9 +3362,9 @@ private fun MediaLiveTileContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (media.albumArt != null) {
+                if (albumArtImg != null) {
                     Image(
-                        bitmap = media.albumArt.asImageBitmap(),
+                        bitmap = albumArtImg,
                         contentDescription = media.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -3075,7 +3382,7 @@ private fun MediaLiveTileContent(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (media.isPlaying) {
-                            AnimatedEqualizerBars(color = Color(0xFF7EE787), barHeightMax = 12.dp)
+                            AnimatedEqualizerBars(color = Color(0xFF7EE787), barHeightMax = 12.dp, animate = isStartActive)
                         } else {
                             Box(
                                 modifier = Modifier
@@ -3117,39 +3424,55 @@ private fun MediaLiveTileContent(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        MediaControlButton(
-                            icon = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Previous",
-                            size = if (size == TileSize.LARGE) 36.dp else 28.dp,
-                            iconSize = if (size == TileSize.LARGE) 20.dp else 16.dp,
-                            onClick = onPrev,
-                        )
-                        MediaControlButton(
-                            icon = if (media.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (media.isPlaying) "Pause" else "Play",
-                            size = if (size == TileSize.LARGE) 40.dp else 32.dp,
-                            iconSize = if (size == TileSize.LARGE) 22.dp else 18.dp,
-                            filled = true,
-                            onClick = onPlayPause,
-                        )
-                        MediaControlButton(
-                            icon = Icons.Rounded.SkipNext,
-                            contentDescription = "Next",
-                            size = if (size == TileSize.LARGE) 36.dp else 28.dp,
-                            iconSize = if (size == TileSize.LARGE) 20.dp else 16.dp,
-                            onClick = onNext,
-                        )
+                    if (showControls) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MediaControlButton(
+                                    icon = Icons.Rounded.SkipPrevious,
+                                    contentDescription = "Previous",
+                                    size = if (size == TileSize.LARGE) 36.dp else 28.dp,
+                                    iconSize = if (size == TileSize.LARGE) 20.dp else 16.dp,
+                                    onClick = onPrev,
+                                )
+                                MediaControlButton(
+                                    icon = if (media.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (media.isPlaying) "Pause" else "Play",
+                                    size = if (size == TileSize.LARGE) 40.dp else 32.dp,
+                                    iconSize = if (size == TileSize.LARGE) 22.dp else 18.dp,
+                                    filled = true,
+                                    onClick = onPlayPause,
+                                )
+                                MediaControlButton(
+                                    icon = Icons.Rounded.SkipNext,
+                                    contentDescription = "Next",
+                                    size = if (size == TileSize.LARGE) 36.dp else 28.dp,
+                                    iconSize = if (size == TileSize.LARGE) 20.dp else 16.dp,
+                                    onClick = onNext,
+                                )
+                            }
+                            if (media.durationMs > 0L) {
+                                Text(
+                                    text = "${formatMediaTime(currentPosMs)} / ${formatMediaTime(media.durationMs)}",
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Sleek live playback progress bar along bottom edge
+        // Sleek GPU-scaled live playback progress bar along bottom edge
         if (media != null && size != TileSize.SMALL && media.durationMs > 0L) {
             Box(
                 modifier = Modifier
@@ -3160,13 +3483,23 @@ private fun MediaLiveTileContent(
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progressFraction)
-                        .fillMaxHeight()
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = progressFraction
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        }
                         .background(if (media.isPlaying) Color(0xFF7EE787) else Color.White.copy(alpha = 0.72f)),
                 )
             }
         }
     }
+}
+
+private fun formatMediaTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return "$mins:${if (secs < 10) "0" else ""}$secs"
 }
 
 @Composable
@@ -3204,22 +3537,46 @@ private fun MediaControlButton(
 private fun AnimatedEqualizerBars(
     color: Color,
     barHeightMax: Dp,
+    animate: Boolean = true,
 ) {
+    val barModifier: (Float) -> Modifier = { frac ->
+        Modifier
+            .width(2.5.dp)
+            .fillMaxHeight()
+            .graphicsLayer {
+                scaleY = frac
+                transformOrigin = TransformOrigin(0.5f, 1f)
+            }
+            .clip(CircleShape)
+            .background(color)
+    }
+    if (!animate) {
+        Row(
+            modifier = Modifier.height(barHeightMax),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Box(modifier = barModifier(0.55f))
+            Box(modifier = barModifier(0.85f))
+            Box(modifier = barModifier(0.45f))
+        }
+        return
+    }
     val transition = rememberInfiniteTransition(label = "eqBars")
     val h1 by transition.animateFloat(
-        initialValue = 0.35f,
+        initialValue = 0.32f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
         label = "eq1",
     )
     val h2 by transition.animateFloat(
         initialValue = 0.95f,
-        targetValue = 0.30f,
+        targetValue = 0.28f,
         animationSpec = infiniteRepeatable(tween(530), RepeatMode.Reverse),
         label = "eq2",
     )
     val h3 by transition.animateFloat(
-        initialValue = 0.45f,
+        initialValue = 0.42f,
         targetValue = 0.92f,
         animationSpec = infiniteRepeatable(tween(370), RepeatMode.Reverse),
         label = "eq3",
@@ -3229,15 +3586,9 @@ private fun AnimatedEqualizerBars(
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        listOf(h1, h2, h3).forEach { frac ->
-            Box(
-                modifier = Modifier
-                    .width(2.5.dp)
-                    .fillMaxHeight(frac)
-                    .clip(CircleShape)
-                    .background(color),
-            )
-        }
+        Box(modifier = barModifier(h1))
+        Box(modifier = barModifier(h2))
+        Box(modifier = barModifier(h3))
     }
 }
 
@@ -3361,6 +3712,7 @@ private fun FolderLiveTileContent(
     label: String,
     tickCount: Long,
     useMonochrome: Boolean,
+    cornerRadiusDp: Float,
     isExpanded: Boolean,
     hideLabel: Boolean,
 ) {
@@ -3448,9 +3800,10 @@ private fun FolderLiveTileContent(
                                     } else {
                                         app.iconBitmap
                                     }
-                                    if (bmp != null) {
+                                    val img = rememberImageBitmap(bmp)
+                                    if (img != null) {
                                         Image(
-                                            bitmap = bmp.asImageBitmap(),
+                                            bitmap = img,
                                             contentDescription = app.label,
                                             modifier = Modifier.fillMaxSize(if (useMonochrome && app.monoIconBitmap != null) 0.78f else 0.72f),
                                         )
@@ -3500,12 +3853,13 @@ private fun FolderLiveTileContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .border(1.4.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(6.dp)),
+                    .border(1.4.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(cornerRadiusDp.dp)),
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FolderExpandedDrawer(
     folderTile: WinChairTile,
@@ -3523,7 +3877,7 @@ private fun FolderExpandedDrawer(
 ) {
     val label = folderTile.customLabel?.takeIf { it.isNotBlank() } ?: "Folder"
     val folderColor = folderTile.accentColorArgb?.let { Color(it.toInt()) } ?: accentColor
-    val shape = RoundedCornerShape(cornerRadiusDp.dp)
+    val shape = remember(cornerRadiusDp) { RoundedCornerShape(cornerRadiusDp.dp) }
     val cols = 4
     val rows = remember(folderApps.size) { ((folderApps.size + cols - 1) / cols).coerceAtLeast(1) }
 
@@ -3634,6 +3988,7 @@ private fun FolderExpandedDrawer(
                                 } else {
                                     app.iconBitmap
                                 }
+                                val img = rememberImageBitmap(bmp)
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
@@ -3654,9 +4009,9 @@ private fun FolderExpandedDrawer(
                                             .border(0.7.dp, Color.White.copy(alpha = 0.2f), shape),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        bmp?.let {
+                                        img?.let { image ->
                                             Image(
-                                                bitmap = it.asImageBitmap(),
+                                                bitmap = image,
                                                 contentDescription = app.label,
                                                 modifier = Modifier.size(if (useMonochrome && app.monoIconBitmap != null) 34.dp else 32.dp),
                                             )
@@ -3987,11 +4342,13 @@ private fun AppListPage(
     onLongPressApp: (WinChairAppEntry) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    var searchQuery by remember { mutableStateOf("") }
+    val searchQueryState = remember { mutableStateOf("") }
+    var searchQuery by searchQueryState
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val itemShape = remember(settings.cornerRadiusDp) { RoundedCornerShape(settings.cornerRadiusDp.dp) }
 
     LaunchedEffect(focusSearchTrigger) {
         if (focusSearchTrigger > 0) {
@@ -4104,12 +4461,12 @@ private fun AppListPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
+                    .clip(itemShape)
                     .background(Color.White.copy(alpha = 0.12f))
                     .border(
                         1.dp,
                         if (searchQuery.isNotEmpty()) globalAccent else Color.White.copy(alpha = 0.2f),
-                        RoundedCornerShape(settings.cornerRadiusDp.dp),
+                        itemShape,
                     )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
@@ -4187,7 +4544,7 @@ private fun AppListPage(
                         .nestedScroll(hideKeyboardOnScroll),
                 ) {
                     if (recentApps.isNotEmpty()) {
-                        item(key = "recent_section") {
+                        item(key = "recent_section", contentType = "recent") {
                             Column(modifier = Modifier.padding(bottom = 12.dp)) {
                                 Text(
                                     text = "Recently used & installed",
@@ -4197,11 +4554,15 @@ private fun AppListPage(
                                     modifier = Modifier.padding(bottom = 8.dp),
                                 )
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(recentApps, key = { "recent_${it.componentKey}" }) { app ->
+                                    items(
+                                        items = recentApps,
+                                        key = { "recent_${it.componentKey}" },
+                                        contentType = { "recent_app" },
+                                    ) { app ->
                                         Column(
                                             modifier = Modifier
                                                 .width(68.dp)
-                                                .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
+                                                .clip(itemShape)
                                                 .combinedClickable(
                                                     onClick = { onLaunchApp(app) },
                                                     onLongClick = { onLongPressApp(app) },
@@ -4214,10 +4575,11 @@ private fun AppListPage(
                                             } else {
                                                 app.iconBitmap
                                             }
+                                            val recentImage = rememberImageBitmap(recentBmp)
                                             Box(
                                                 modifier = Modifier
                                                     .size(48.dp)
-                                                    .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
+                                                    .clip(itemShape)
                                                     .background(
                                                         if (settings.showAppListAlphabetBadges) {
                                                             globalAccent.copy(alpha = 0.88f)
@@ -4227,9 +4589,9 @@ private fun AppListPage(
                                                     ),
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                recentBmp?.let { bmp ->
+                                                recentImage?.let { img ->
                                                     Image(
-                                                        bitmap = bmp.asImageBitmap(),
+                                                        bitmap = img,
                                                         contentDescription = app.label,
                                                         modifier = Modifier.size(32.dp),
                                                     )
@@ -4252,7 +4614,7 @@ private fun AppListPage(
                     }
 
                     if (listItems.isEmpty() && searchQuery.isNotBlank()) {
-                        item(key = "empty_search") {
+                        item(key = "empty_search", contentType = "empty") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -4285,15 +4647,19 @@ private fun AppListPage(
                         }
                     }
 
-                    items(listItems, key = { it.key }) { item ->
+                    items(
+                        items = listItems,
+                        key = { it.key },
+                        contentType = { if (it is AppListItem.Header) "header" else "row" },
+                    ) { item ->
                         when (item) {
                             is AppListItem.Header -> {
                                 Box(
                                     modifier = Modifier
                                         .padding(top = 12.dp, bottom = 6.dp)
                                         .size(38.dp)
-                                        .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
-                                        .border(1.2.dp, globalAccent, RoundedCornerShape(settings.cornerRadiusDp.dp))
+                                        .clip(itemShape)
+                                        .border(1.2.dp, globalAccent, itemShape)
                                         .background(globalAccent.copy(alpha = 0.16f))
                                         .clickable {
                                             keyboard?.hide()
@@ -4317,7 +4683,7 @@ private fun AppListPage(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
+                                        .clip(itemShape)
                                         .combinedClickable(
                                             onClick = {
                                                 keyboard?.hide()
@@ -4336,10 +4702,11 @@ private fun AppListPage(
                                     } else {
                                         app.iconBitmap
                                     }
+                                    val rowImage = rememberImageBitmap(rowBmp)
                                     Box(
                                         modifier = Modifier
                                             .size(40.dp)
-                                            .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
+                                            .clip(itemShape)
                                             .background(
                                                 if (settings.showAppListAlphabetBadges) {
                                                     globalAccent.copy(alpha = if (app.isHidden) 0.35f else 0.88f)
@@ -4349,9 +4716,9 @@ private fun AppListPage(
                                             ),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        rowBmp?.let { bmp ->
+                                        rowImage?.let { img ->
                                             Image(
-                                                bitmap = bmp.asImageBitmap(),
+                                                bitmap = img,
                                                 contentDescription = app.label,
                                                 modifier = Modifier
                                                     .size(if (settings.showAppListAlphabetBadges) 28.dp else 36.dp)
@@ -4420,6 +4787,7 @@ private fun AppListPage(
                 var railHeightPx by remember { mutableFloatStateOf(1f) }
                 var scrubbingLetter by remember { mutableStateOf<String?>(null) }
                 var lastHapticMs by remember { mutableLongStateOf(0L) }
+                var scrubScrollJob by remember { mutableStateOf<Job?>(null) }
 
                 fun triggerRailTick(strong: Boolean) {
                     val now = System.currentTimeMillis()
@@ -4437,7 +4805,8 @@ private fun AppListPage(
                         val idx = currentIndices[letter]
                         if (idx != null) {
                             triggerRailTick(strong = true)
-                            scope.launch {
+                            scrubScrollJob?.cancel()
+                            scrubScrollJob = scope.launch {
                                 listState.scrollToItem(idx + currentOffset)
                             }
                         } else {
@@ -4493,26 +4862,29 @@ private fun AppListPage(
                         }
                     }
 
-                    // Opaque floating Fluent letter preview badge while scrubbing
+                    // Opaque floating Fluent letter preview badge while scrubbing (stays smooth across empty letters)
                     scrubbingLetter?.let { letter ->
-                        if (letter in availableSections) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterStart)
-                                    .offset(x = (-68).dp)
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(settings.cornerRadiusDp.dp))
-                                    .background(globalAccent.copy(alpha = 1f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(settings.cornerRadiusDp.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = letter,
-                                    color = Color.White,
-                                    fontSize = 28.sp,
-                                    fontWeight = FontWeight.Light,
-                                )
-                            }
+                        val hasSection = letter in availableSections
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .offset(x = (-68).dp)
+                                .size(56.dp)
+                                .clip(itemShape)
+                                .background(if (hasSection) globalAccent else Color(0xE022262E))
+                                .border(
+                                    1.dp,
+                                    Color.White.copy(alpha = if (hasSection) 0.45f else 0.18f),
+                                    itemShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = letter,
+                                color = Color.White.copy(alpha = if (hasSection) 1f else 0.48f),
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Light,
+                            )
                         }
                     }
                 }
